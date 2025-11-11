@@ -15,17 +15,17 @@ pip install -r requirements.txt
 ### Command Line
 
 ```bash
-# Capture full screen as PNG
+# Capture full screen with timestamp (saved to capture/captured/)
 python scripts/grab_fullscreen_once.py
 
 # Capture with specific dimensions (GPU downscale)
 python scripts/grab_fullscreen_once.py --width 1365 --height 768
 
-# Get raw pixel buffer info
-python scripts/grab_fullscreen_once.py --raw
-
-# Custom output file
+# Save to custom filename
 python scripts/grab_fullscreen_once.py --output screenshot.png
+
+# Save to custom directory with timestamp
+python scripts/grab_fullscreen_once.py --save-dir /tmp/captures
 ```
 
 ### Python API
@@ -41,11 +41,14 @@ png_data = capture_fullscreen_once(
     timeout_sec=3.0
 )
 
-# Get raw pixel buffer
-pixel_buffer = capture_fullscreen_once(
-    return_png=False,
-    timeout_sec=3.0
+# Save to timestamped file
+filepath = capture_fullscreen_once(
+    width=1365,
+    height=768,
+    save_to_file=True,
+    capture_dir=Path("./screenshots")
 )
+print(f"Saved to: {filepath}")
 ```
 
 ## Permissions
@@ -61,10 +64,12 @@ This tool requires Screen Recording permission on macOS:
 
 - Single-shot screen capture (no continuous streaming)
 - GPU-accelerated downscaling to target resolution
-- Returns PNG bytes or raw CVPixelBuffer
+- Automatic timestamped file naming (millisecond precision)
+- Returns PNG bytes or saves directly to file
 - Clean resource management and teardown
 - Clear permission error handling
 - Minimal dependencies (PyObjC only)
+- Organized capture storage in subdirectories
 
 ## Requirements
 

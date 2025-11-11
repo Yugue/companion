@@ -47,8 +47,12 @@ def main():
     parser.add_argument(
         "--output", 
         type=str, 
-        default="out.png", 
-        help="Output filename (default: out.png)"
+        help="Output filename (default: timestamped file in capture/captured/)"
+    )
+    parser.add_argument(
+        "--save-dir",
+        type=str,
+        help="Directory to save captures (default: capture/captured/)"
     )
     
     args = parser.parse_args()
@@ -58,35 +62,54 @@ def main():
     
     try:
         print(f"Capturing screenshot...")
-        result = capture_fullscreen_once(
-            width=args.width,
-            height=args.height,
-            return_png=return_png,
-            timeout_sec=args.timeout
-        )
         
-        if result is None:
-            print("Error: No screenshot captured")
-            return 1
+        # Determine save behavior
+        save_to_file = args.output is None  # Save with timestamp if no specific output
+        capture_dir = Path(args.save_dir) if args.save_dir else None
         
-        if return_png:
-            # Save PNG
-            with open(args.output, "wb") as f:
-                f.write(result)
-            print(f"Screenshot saved to {args.output}")
-            print(f"Size: {len(result)} bytes")
+        if save_to_file:
+            # Use timestamped file saving
+            result = capture_fullscreen_once(
+                width=args.width,
+                height=args.height,
+                save_to_file=True,
+                capture_dir=capture_dir,
+                timeout_sec=args.timeout
+            )
+            if result:
+                print(f"Screenshot saved to {result}")
+                print(f"Size: {result.stat().st_size} bytes")
         else:
-            # Display raw buffer info
-            print(f"Raw pixel buffer captured:")
-            print(f"  Buffer size: {len(result)} bytes")
-            if args.width and args.height:
-                bytes_per_pixel = 4  # BGRA
-                calculated_size = args.width * args.height * bytes_per_pixel
-                print(f"  Dimensions: {args.width}x{args.height}")
-                print(f"  Expected size: {calculated_size} bytes")
-                if len(result) > calculated_size:
-                    bytes_per_row = len(result) // args.height
-                    print(f"  Bytes per row: {bytes_per_row} (includes padding)")
+            # Capture to memory
+            result = capture_fullscreen_once(
+                width=args.width,
+                height=args.height,
+                return_png=return_png,
+                timeout_sec=args.timeout
+            )
+            
+            if result is None:
+                print("Error: No screenshot captured")
+                return 1
+            
+            if return_png:
+                # Save PNG to specified file
+                with open(args.output, "wb") as f:
+                    f.write(result)
+                print(f"Screenshot saved to {args.output}")
+                print(f"Size: {len(result)} bytes")
+            else:
+                # Display raw buffer info
+                print(f"Raw pixel buffer captured:")
+                print(f"  Buffer size: {len(result)} bytes")
+                if args.width and args.height:
+                    bytes_per_pixel = 4  # BGRA
+                    calculated_size = args.width * args.height * bytes_per_pixel
+                    print(f"  Dimensions: {args.width}x{args.height}")
+                    print(f"  Expected size: {calculated_size} bytes")
+                    if len(result) > calculated_size:
+                        bytes_per_row = len(result) // args.height
+                        print(f"  Bytes per row: {bytes_per_row} (includes padding)")
         
         return 0
         

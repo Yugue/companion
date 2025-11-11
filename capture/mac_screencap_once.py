@@ -6,6 +6,8 @@ import time
 import threading
 import ctypes
 from typing import Optional, Union
+from datetime import datetime
+from pathlib import Path
 
 import objc
 from Foundation import (
@@ -55,16 +57,19 @@ class ScreenCaptureDelegate(NSObject, protocols=[SCStreamOutput]):
         self.captured_buffer = None
         self.capture_complete = threading.Event()
         self.error = None
+        self.frame_count = 0
         return self
     
     def stream_didOutputSampleBuffer_ofType_(self, stream, sampleBuffer, outputType):
         """Called when a new frame is available."""
+        self.frame_count += 1
+        
         if outputType == ScreenCaptureKit.SCStreamOutputTypeScreen and self.captured_buffer is None:
             # Store the first video frame
             self.captured_buffer = sampleBuffer
             self.capture_complete.set()
             # Stop the stream
-            stream.stopCaptureWithCompletionHandler_(None)
+            stream.stopCaptureWithCompletionHandler_(lambda error: None)
     
     def stream_didStopWithError_(self, stream, error):
         """Called when stream stops."""
@@ -75,7 +80,7 @@ class ScreenCaptureDelegate(NSObject, protocols=[SCStreamOutput]):
 
 def _convert_pixelbuffer_to_png(pixel_buffer) -> bytes:
     """Convert CVPixelBuffer to PNG bytes using CoreImage/ImageIO."""
-    from Quartz.CoreImage import CIImage, CIContext
+    from Quartz import CIImage, CIContext
     from Foundation import NSMutableData
     
     # Create CIImage from pixel buffer
@@ -104,12 +109,29 @@ def _convert_pixelbuffer_to_png(pixel_buffer) -> bytes:
     return bytes(data)
 
 
+def generate_capture_filename(base_dir: Optional[Path] = None) -> Path:
+    """Generate a timestamped filename for captures."""
+    if base_dir is None:
+        base_dir = Path(__file__).parent / "captured"
+    
+    # Ensure directory exists
+    base_dir.mkdir(exist_ok=True)
+    
+    # Generate timestamp with milliseconds
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]  # Remove last 3 digits to get milliseconds
+    filename = f"capture_{timestamp}.png"
+    
+    return base_dir / filename
+
+
 def capture_fullscreen_once(
     width: Optional[int] = None,
     height: Optional[int] = None,
     return_png: bool = True,
-    timeout_sec: float = 3.0
-) -> Optional[Union[bytes, memoryview]]:
+    timeout_sec: float = 3.0,
+    save_to_file: bool = False,
+    capture_dir: Optional[Path] = None
+) -> Optional[Union[bytes, memoryview, Path]]:
     """
     Capture a single screenshot of the primary display.
     
@@ -118,9 +140,11 @@ def capture_fullscreen_once(
         height: Target height for GPU downscale (None = native resolution)
         return_png: If True, return PNG bytes. Otherwise return CVPixelBuffer memoryview
         timeout_sec: Maximum time to wait for capture
+        save_to_file: If True, save to timestamped file and return Path
+        capture_dir: Directory to save captures (default: capture/captured/)
     
     Returns:
-        PNG bytes or CVPixelBuffer memoryview, or None on failure
+        PNG bytes, CVPixelBuffer memoryview, or Path to saved file
         
     Raises:
         PermissionError: If Screen Recording permission is not granted
@@ -179,7 +203,6 @@ def capture_fullscreen_once(
     # Configure for single frame capture
     config.setPixelFormat_(kCVPixelFormatType_32BGRA)
     config.setShowsCursor_(False)
-    # Skip interval and queue depth settings for now to avoid potential issues
     
     # Create stream
     stream = ScreenCaptureKit.SCStream.alloc().initWithFilter_configuration_delegate_(
@@ -189,11 +212,12 @@ def capture_fullscreen_once(
     # Create and set delegate
     delegate = ScreenCaptureDelegate.alloc().init()
     
-    # Add stream output (use main queue for simplicity)
+    # Add stream output using a custom queue
+    queue = dispatch.dispatch_queue_create(b"screencapture.queue", None)
     stream.addStreamOutput_type_sampleHandlerQueue_error_(
         delegate,
         ScreenCaptureKit.SCStreamOutputTypeScreen,
-        dispatch.dispatch_get_main_queue(),
+        queue,
         None
     )
     
@@ -224,10 +248,13 @@ def capture_fullscreen_once(
     # Wait for frame capture
     if not delegate.capture_complete.wait(timeout=timeout_sec):
         stream.stopCaptureWithCompletionHandler_(None)
-        raise PermissionError(
-            "No frames received - likely missing Screen Recording permission. "
-            "Grant permission in System Settings → Privacy & Security → Screen Recording"
-        )
+        if delegate.frame_count == 0:
+            raise PermissionError(
+                "No frames received - likely missing Screen Recording permission. "
+                "Grant permission in System Settings → Privacy & Security → Screen Recording"
+            )
+        else:
+            raise RuntimeError(f"Capture incomplete - received {delegate.frame_count} frames but didn't complete")
     
     if delegate.error:
         raise RuntimeError(f"Capture failed: {delegate.error}")
@@ -241,20 +268,20 @@ def capture_fullscreen_once(
         raise RuntimeError("Failed to get pixel buffer from sample")
     
     # Convert or return raw buffer
-    if return_png:
-        result = _convert_pixelbuffer_to_png(pixel_buffer)
+    if return_png or save_to_file:
+        png_data = _convert_pixelbuffer_to_png(pixel_buffer)
+        
+        if save_to_file:
+            # Save to timestamped file
+            filepath = generate_capture_filename(capture_dir)
+            filepath.write_bytes(png_data)
+            return filepath
+        else:
+            return png_data
     else:
-        # Return zero-copy memoryview
-        CVPixelBufferLockBaseAddress(pixel_buffer, kCVPixelBufferLock_ReadOnly)
-        try:
-            base_address = CVPixelBufferGetBaseAddress(pixel_buffer)
-            bytes_per_row = CVPixelBufferGetBytesPerRow(pixel_buffer)
-            height = CVPixelBufferGetHeight(pixel_buffer)
-            total_bytes = bytes_per_row * height
-            
-            # Create memoryview from buffer
-            result = memoryview(ctypes.string_at(base_address, total_bytes))
-        finally:
-            CVPixelBufferUnlockBaseAddress(pixel_buffer, kCVPixelBufferLock_ReadOnly)
-    
-    return result
+        # Raw buffer access is not recommended due to PyObjC memory handling complexities
+        # Convert to PNG and return bytes instead
+        raise NotImplementedError(
+            "Raw pixel buffer access is not supported due to PyObjC limitations. "
+            "Please use return_png=True to get PNG data instead."
+        )
