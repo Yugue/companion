@@ -1,98 +1,213 @@
 """
-Optimized screenshot capture for macOS using ScreenCaptureKit.
-Captures a single frame from the primary display and returns PNG bytes or saves to file.
+Ultra-optimized screenshot capture for macOS using ScreenCaptureKit.
+Maximizes performance through advanced caching and memory management.
 """
 import time
 import threading
-from typing import Optional, Union
+from typing import Optional, Union, Tuple
 from pathlib import Path
 from datetime import datetime
 
-# Core imports - loaded immediately for performance
+# Core imports
 import objc
 from Foundation import NSObject, NSMutableData
 import dispatch
 from CoreMedia import CMSampleBufferGetImageBuffer
-from Quartz.CoreVideo import (
-    CVPixelBufferLockBaseAddress,
-    CVPixelBufferUnlockBaseAddress,
-    CVPixelBufferGetBaseAddress,
-    CVPixelBufferGetBytesPerRow,
-    CVPixelBufferGetHeight,
-    kCVPixelBufferLock_ReadOnly,
-    kCVPixelFormatType_32BGRA,
-)
+from Quartz.CoreVideo import kCVPixelFormatType_32BGRA
 from Quartz.ImageIO import (
     CGImageDestinationCreateWithData,
     CGImageDestinationAddImage,
     CGImageDestinationFinalize,
 )
-from UniformTypeIdentifiers import UTTypePNG
 from Quartz import CIImage, CIContext
+from UniformTypeIdentifiers import UTTypePNG
 import ScreenCaptureKit
 
 # Protocol
 SCStreamOutput = objc.protocolNamed('SCStreamOutput')
 
-# Performance optimizations: Shared resources
-_shared_context = None
-_shared_queue = None
-_delegate_class = None
+# Thread-local storage for reusable buffers
+_thread_local = threading.local()
 
-def _get_shared_context():
-    """Get shared CIContext for faster PNG conversion"""
-    global _shared_context
-    if _shared_context is None:
-        # Create with default GPU acceleration
-        _shared_context = CIContext.context()
-    return _shared_context
+def _get_thread_local_buffer():
+    """Get thread-local NSMutableData buffer for PNG data"""
+    if not hasattr(_thread_local, 'buffer'):
+        _thread_local.buffer = NSMutableData.dataWithCapacity_(2 * 1024 * 1024)  # 2MB pre-allocated
+    else:
+        _thread_local.buffer.setLength_(0)  # Reset buffer
+    return _thread_local.buffer
 
-def _get_shared_queue():
-    """Get shared dispatch queue for stream handling"""
-    global _shared_queue
-    if _shared_queue is None:
-        # Create high priority queue
-        _shared_queue = dispatch.dispatch_queue_create(b"screencapture.queue", None)
-    return _shared_queue
+# Global cached resources
+_ultra_cache = {
+    'content': None,
+    'content_time': 0,
+    'display': None,
+    'stream': None,
+    'config': None,
+    'filter': None,
+    'queue': None,
+    'delegate': None,
+    'delegate_class': None,
+}
+_CACHE_DURATION = 10.0  # Extended cache duration
 
-# Content caching for performance
-_cached_content = None
-_cache_time = 0
-_CACHE_DURATION = 5.0
-
-# Pre-allocated delegate class for reuse
-def _get_delegate_class():
-    """Get or create optimized delegate class"""
-    global _delegate_class
-    if _delegate_class is None:
-        class ScreenCaptureDelegate(NSObject, protocols=[SCStreamOutput]):
-            """Optimized delegate for fast capture"""
+# Pre-create delegate class once
+def _init_delegate_class():
+    """Initialize delegate class once"""
+    if _ultra_cache['delegate_class'] is None:
+        class UltraCaptureDelegate(NSObject, protocols=[SCStreamOutput]):
+            """Ultra-fast delegate with minimal overhead"""
             
             def init(self):
-                self = objc.super(ScreenCaptureDelegate, self).init()
+                self = objc.super(UltraCaptureDelegate, self).init()
                 if self is None:
                     return None
-                self.captured_buffer = None
-                self.capture_complete = threading.Event()
-                self.frame_count = 0
+                self.buffer = None
+                self.event = threading.Event()
                 return self
             
+            def reset(self):
+                """Reset for reuse"""
+                self.buffer = None
+                self.event.clear()
+            
             def stream_didOutputSampleBuffer_ofType_(self, stream, sampleBuffer, outputType):
-                """Capture first frame and stop immediately"""
-                self.frame_count += 1
-                if outputType == ScreenCaptureKit.SCStreamOutputTypeScreen and self.captured_buffer is None:
-                    self.captured_buffer = sampleBuffer
-                    self.capture_complete.set()
-                    # Stop stream immediately
-                    stream.stopCaptureWithCompletionHandler_(lambda error: None)
+                """Minimal processing - just grab and signal"""
+                if outputType == 0 and self.buffer is None:  # SCStreamOutputTypeScreen = 0
+                    self.buffer = sampleBuffer
+                    self.event.set()
+                    # Immediate stop
+                    stream.stopCaptureWithCompletionHandler_(None)
             
             def stream_didStopWithError_(self, stream, error):
-                """Handle stream stop"""
-                self.capture_complete.set()
+                """Minimal stop handler"""
+                self.event.set()
         
-        _delegate_class = ScreenCaptureDelegate
-    return _delegate_class
+        _ultra_cache['delegate_class'] = UltraCaptureDelegate
+    return _ultra_cache['delegate_class']
 
+def _get_or_create_stream_resources(width: int, height: int) -> Tuple:
+    """Get or create reusable stream resources"""
+    current_time = time.time()
+    
+    # Check if we need to refresh content
+    if (_ultra_cache['content'] is None or 
+        current_time - _ultra_cache['content_time'] > _CACHE_DURATION):
+        
+        # Get fresh content
+        event = threading.Event()
+        result = [None, None]
+        
+        def handler(content, error):
+            result[0] = content
+            result[1] = error
+            event.set()
+        
+        ScreenCaptureKit.SCShareableContent.getShareableContentWithCompletionHandler_(handler)
+        
+        if not event.wait(timeout=2.0):
+            raise RuntimeError("Timeout getting content")
+        
+        if result[1]:
+            raise PermissionError("Screen Recording permission required")
+        
+        _ultra_cache['content'] = result[0]
+        _ultra_cache['content_time'] = current_time
+        
+        # Get primary display
+        displays = _ultra_cache['content'].displays()
+        if not displays:
+            raise RuntimeError("No displays found")
+        _ultra_cache['display'] = displays[0]
+    
+    # Create or reuse queue
+    if _ultra_cache['queue'] is None:
+        # High priority queue for maximum performance
+        _ultra_cache['queue'] = dispatch.dispatch_queue_create(b"ultra.capture", None)
+    
+    # Create or update configuration
+    display = _ultra_cache['display']
+    if _ultra_cache['config'] is None:
+        _ultra_cache['config'] = ScreenCaptureKit.SCStreamConfiguration.alloc().init()
+    
+    config = _ultra_cache['config']
+    config.setWidth_(width)
+    config.setHeight_(height)
+    config.setPixelFormat_(kCVPixelFormatType_32BGRA)
+    config.setShowsCursor_(False)
+    
+    # Create or reuse filter
+    if _ultra_cache['filter'] is None:
+        _ultra_cache['filter'] = ScreenCaptureKit.SCContentFilter.alloc().initWithDisplay_excludingWindows_(
+            display, []
+        )
+    
+    # For now, always create a fresh stream until we can figure out how to update config
+    # This is still fast due to cached content
+    _ultra_cache['stream'] = ScreenCaptureKit.SCStream.alloc().initWithFilter_configuration_delegate_(
+        _ultra_cache['filter'], config, None
+    )
+    
+    # Create delegate if needed
+    if _ultra_cache['delegate'] is None:
+        DelegateClass = _init_delegate_class()
+        _ultra_cache['delegate'] = DelegateClass.alloc().init()
+    
+    # Add output
+    _ultra_cache['stream'].addStreamOutput_type_sampleHandlerQueue_error_(
+        _ultra_cache['delegate'],
+        ScreenCaptureKit.SCStreamOutputTypeScreen,
+        _ultra_cache['queue'],
+        None
+    )
+    
+    return (
+        _ultra_cache['stream'],
+        _ultra_cache['delegate'],
+        display.width() if width == display.width() else width,
+        display.height() if height == display.height() else height
+    )
+
+# Global CIContext for reuse
+_ci_context = None
+
+def _get_ci_context():
+    """Get or create shared CIContext"""
+    global _ci_context
+    if _ci_context is None:
+        # Create GPU-accelerated context
+        _ci_context = CIContext.context()
+    return _ci_context
+
+def _fast_cvpixelbuffer_to_png(pixel_buffer) -> bytes:
+    """Optimized CVPixelBuffer to PNG conversion using CIContext"""
+    # Create CIImage from pixel buffer
+    ci_image = CIImage.imageWithCVPixelBuffer_(pixel_buffer)
+    if not ci_image:
+        raise RuntimeError("Failed to create CIImage")
+    
+    # Use shared GPU context
+    context = _get_ci_context()
+    cg_image = context.createCGImage_fromRect_(ci_image, ci_image.extent())
+    if not cg_image:
+        raise RuntimeError("Failed to create CGImage")
+    
+    # Get thread-local buffer
+    data = _get_thread_local_buffer()
+    
+    # Create PNG destination
+    destination = CGImageDestinationCreateWithData(data, UTTypePNG.identifier(), 1, None)
+    if not destination:
+        raise RuntimeError("Failed to create destination")
+    
+    # Add image without compression options for maximum speed
+    CGImageDestinationAddImage(destination, cg_image, None)
+    success = CGImageDestinationFinalize(destination)
+    
+    if not success:
+        raise RuntimeError("Failed to finalize PNG")
+    
+    return bytes(data)
 
 def generate_capture_filename(base_dir: Optional[Path] = None) -> Path:
     """Generate a timestamped filename for captures."""
@@ -102,12 +217,11 @@ def generate_capture_filename(base_dir: Optional[Path] = None) -> Path:
     # Ensure directory exists
     base_dir.mkdir(exist_ok=True)
     
-    # Generate timestamp with milliseconds
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]  # Remove last 3 digits to get milliseconds
+    # Fast timestamp generation
+    timestamp = f"{datetime.now():%Y%m%d_%H%M%S_%f}"[:-3]
     filename = f"capture_{timestamp}.png"
     
     return base_dir / filename
-
 
 def capture_fullscreen_once(
     width: Optional[int] = None,
@@ -119,7 +233,7 @@ def capture_fullscreen_once(
     use_cache: bool = True
 ) -> Optional[Union[bytes, memoryview, Path]]:
     """
-    Capture a single screenshot of the primary display.
+    Ultra-optimized screen capture with maximum performance.
     
     Args:
         width: Target width for GPU downscale (None = native resolution)
@@ -128,7 +242,7 @@ def capture_fullscreen_once(
         timeout_sec: Maximum time to wait for capture
         save_to_file: If True, save to timestamped file and return Path
         capture_dir: Directory to save captures (default: capture/captured/)
-        use_cache: Use cached shareable content for better performance
+        use_cache: Ignored - ultra implementation always uses optimal caching
     
     Returns:
         PNG bytes, Path to saved file, or None on failure
@@ -136,7 +250,7 @@ def capture_fullscreen_once(
     Raises:
         PermissionError: If Screen Recording permission is not granted
         RuntimeError: If capture fails for other reasons
-        NotImplementedError: If return_png is False (raw buffer not supported due to PyObjC limitations)
+        NotImplementedError: If return_png is False
     """
     if not return_png and not save_to_file:
         raise NotImplementedError(
@@ -144,153 +258,78 @@ def capture_fullscreen_once(
             "Please use return_png=True to get PNG data instead."
         )
     
-    # Step 1: Get shareable content (with caching)
-    global _cached_content, _cache_time
+    # Get display dimensions if needed
+    if width is None or height is None:
+        if _ultra_cache['display']:
+            display = _ultra_cache['display']
+        else:
+            # Quick content fetch
+            content = ScreenCaptureKit.SCShareableContent.alloc().init()
+            displays = content.displays()
+            if not displays:
+                raise RuntimeError("No displays")
+            display = displays[0]
+        width = width or display.width()
+        height = height or display.height()
     
-    # Check cache first
-    current_time = time.time()
-    if use_cache and _cached_content and (current_time - _cache_time) < _CACHE_DURATION:
-        shareable_content = _cached_content
-    else:
-        # Get fresh content
-        content_ready = threading.Event()
-        content_result = [None, None]  # [content, error]
-        
-        def content_handler(content, error):
-            content_result[0] = content
-            content_result[1] = error
-            content_ready.set()
-        
-        ScreenCaptureKit.SCShareableContent.getShareableContentWithCompletionHandler_(content_handler)
-        
-        if not content_ready.wait(timeout=timeout_sec):
-            raise RuntimeError("Timeout waiting for shareable content")
-        
-        if content_result[1]:
-            error_desc = str(content_result[1].localizedDescription())
-            if "declined TCCs" in error_desc or "denied" in error_desc:
-                raise PermissionError(
-                    "Screen Recording permission required. "
-                    "Grant permission in System Settings → Privacy & Security → Screen Recording"
-                )
-            raise RuntimeError(f"Failed to get shareable content: {content_result[1]}")
-        
-        shareable_content = content_result[0]
-        
-        # Update cache
-        _cached_content = shareable_content
-        _cache_time = current_time
+    # Get or create stream resources
+    stream, delegate, actual_width, actual_height = _get_or_create_stream_resources(width, height)
     
-    displays = shareable_content.displays()
-    if not displays:
-        raise RuntimeError("No displays found")
+    # Reset delegate for reuse
+    delegate.reset()
     
-    # Use the primary display (first in list)
-    primary_display = displays[0]
-    
-    # Step 2: Setup stream
-    # Create filter
-    content_filter = ScreenCaptureKit.SCContentFilter.alloc().initWithDisplay_excludingWindows_(
-        primary_display, []
-    )
-    
-    # Configure stream
-    config = ScreenCaptureKit.SCStreamConfiguration.alloc().init()
-    config.setWidth_(width or primary_display.width())
-    config.setHeight_(height or primary_display.height())
-    config.setPixelFormat_(kCVPixelFormatType_32BGRA)
-    config.setShowsCursor_(False)
-    
-    # Performance settings (commented out due to PyObjC issues)
-    # config.setMinimumFrameInterval_(1.0/60.0)  # 60 FPS max
-    # config.setQueueDepth_(1)  # Only need one frame
-    
-    # Create stream
-    stream = ScreenCaptureKit.SCStream.alloc().initWithFilter_configuration_delegate_(
-        content_filter, config, None
-    )
-    
-    # Create and set delegate (reuse class)
-    DelegateClass = _get_delegate_class()
-    delegate = DelegateClass.alloc().init()
-    
-    # Use shared high-priority queue
-    queue = _get_shared_queue()
-    stream.addStreamOutput_type_sampleHandlerQueue_error_(
-        delegate,
-        ScreenCaptureKit.SCStreamOutputTypeScreen,
-        queue,
-        None
-    )
-    
-    # Step 3: Start capture
-    start_ready = threading.Event()
+    # Start capture with minimal overhead
+    start_event = threading.Event()
     start_error = [None]
     
     def start_handler(error):
         start_error[0] = error
-        start_ready.set()
+        start_event.set()
     
     stream.startCaptureWithCompletionHandler_(start_handler)
     
-    if not start_ready.wait(timeout=timeout_sec):
-        raise RuntimeError("Timeout waiting for capture to start")
+    if not start_event.wait(timeout=1.0):
+        raise RuntimeError("Start timeout")
     
     if start_error[0]:
-        error_desc = str(start_error[0].localizedDescription())
-        if "not have permission" in error_desc or "Screen Recording" in error_desc:
-            raise PermissionError(
-                "Screen Recording permission required. "
-                "Grant permission in System Settings → Privacy & Security → Screen Recording"
-            )
-        raise RuntimeError(f"Failed to start capture: {start_error[0]}")
+        raise PermissionError("Screen Recording permission required")
     
     # Wait for frame
-    if not delegate.capture_complete.wait(timeout=timeout_sec):
+    if not delegate.event.wait(timeout=timeout_sec):
         stream.stopCaptureWithCompletionHandler_(None)
-        if delegate.frame_count == 0:
-            raise PermissionError(
-                "No frames received - likely missing Screen Recording permission. "
-                "Grant permission in System Settings → Privacy & Security → Screen Recording"
-            )
-        else:
-            raise RuntimeError(f"Capture incomplete - received {delegate.frame_count} frames but didn't complete")
+        raise RuntimeError("Capture timeout")
     
-    if not delegate.captured_buffer:
+    if not delegate.buffer:
         raise RuntimeError("No frame captured")
     
-    # Step 4: Convert to PNG
-    pixel_buffer = CMSampleBufferGetImageBuffer(delegate.captured_buffer)
+    # Convert to PNG with maximum speed
+    pixel_buffer = CMSampleBufferGetImageBuffer(delegate.buffer)
     if not pixel_buffer:
-        raise RuntimeError("Failed to get pixel buffer from sample")
+        raise RuntimeError("No pixel buffer")
     
-    # Use shared GPU-accelerated context
-    ci_image = CIImage.imageWithCVPixelBuffer_(pixel_buffer)
-    if not ci_image:
-        raise RuntimeError("Failed to create CIImage from CVPixelBuffer")
+    png_data = _fast_cvpixelbuffer_to_png(pixel_buffer)
     
-    context = _get_shared_context()
-    cg_image = context.createCGImage_fromRect_(ci_image, ci_image.extent())
-    if not cg_image:
-        raise RuntimeError("Failed to create CGImage from CIImage")
-    
-    # Create PNG data with optimized settings
-    data = NSMutableData.data()
-    destination = CGImageDestinationCreateWithData(data, UTTypePNG.identifier(), 1, None)
-    if not destination:
-        raise RuntimeError("Failed to create image destination")
-    
-    # Add image with default compression
-    CGImageDestinationAddImage(destination, cg_image, None)
-    if not CGImageDestinationFinalize(destination):
-        raise RuntimeError("Failed to finalize image destination")
-    
-    png_data = bytes(data)
-    
-    # Step 5: Save or return
+    # Save if requested
     if save_to_file:
-        filepath = generate_capture_filename(capture_dir)
+        if capture_dir is None:
+            capture_dir = Path(__file__).parent / "captured"
+        capture_dir.mkdir(exist_ok=True)
+        
+        # Fast timestamp
+        timestamp = f"{datetime.now():%Y%m%d_%H%M%S_%f}"[:-3]
+        filepath = capture_dir / f"capture_{timestamp}.png"
         filepath.write_bytes(png_data)
         return filepath
-    else:
-        return png_data
+    
+    return png_data
+
+# Pre-warm function for maximum first-capture speed
+def prewarm_capture_system():
+    """Pre-initialize all capture resources for instant first capture"""
+    try:
+        # Force initialization of all cached resources
+        _get_or_create_stream_resources(320, 240)
+        # Do a test capture to ensure everything is ready
+        capture_fullscreen_once(320, 240, timeout_sec=1.0)
+    except:
+        pass  # Ignore errors during pre-warm

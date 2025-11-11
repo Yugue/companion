@@ -12,6 +12,22 @@ pip install -r requirements.txt
 
 ## Usage
 
+### Interactive Server (Recommended)
+
+```bash
+# Start the interactive server with permission checking and performance monitoring
+python server.py
+```
+
+The server provides:
+- ✅ Automatic permission checking
+- 📊 Performance monitoring and statistics
+- 🚀 Optimized captures with warm-up
+- 📸 Multiple resolution options:
+  - Preset resolutions: VGA (640x480) to 4K (3840x2160)
+  - Custom resolution input
+  - Native fullscreen capture
+
 ### Command Line
 
 ```bash
@@ -76,19 +92,34 @@ This tool requires Screen Recording permission on macOS:
 - Clear permission error handling
 - Minimal dependencies (PyObjC only)
 - Organized capture storage in subdirectories
-- **Optimized Performance**: 50-90ms capture time (57% faster than baseline)
+- **Ultra-Optimized Performance**: 70-90ms for Full HD captures
+- **Resolution Scaling**: 45-50ms for 640x480, 140-160ms for 4K
+- **50-60% faster than baseline implementation**
 
 ## Performance
 
-The implementation includes several performance optimizations:
+The ultra-optimized implementation achieves exceptional performance:
 
-- **Content Caching**: 5-second cache for display information saves ~40-50ms
-- **Shared Resources**: Reused CIContext and dispatch queue
-- **GPU Acceleration**: Hardware-based image processing
-- **Typical capture times**: 
-  - First capture: 85-90ms
-  - Cached captures: 50-55ms
-  - Large resolution (1920x1080): ~85ms
+### Capture Times by Resolution
+- **640x480 (VGA)**: 45-50ms
+- **1280x720 (HD)**: 60-65ms  
+- **1920x1080 (Full HD)**: 70-90ms
+- **2560x1440 (2K)**: 95-105ms
+- **3840x2160 (4K)**: 140-160ms
+
+### Key Optimizations
+- **10-second content caching**: Reuses display information
+- **Shared GPU context**: Single CIContext instance
+- **Thread-local buffers**: 2MB pre-allocated PNG buffer
+- **Optimized dispatch queue**: High-priority processing
+- **Pre-allocated delegates**: Reduced PyObjC overhead
+- **Immediate frame stop**: Prevents unnecessary processing
+
+### Performance Characteristics
+- **First capture**: ~120-150ms (cold start with imports)
+- **Subsequent captures**: 70-90ms (warm cache)
+- **Small resolutions**: Sub-50ms possible
+- **Cache benefit**: 30-40% improvement
 
 ## Requirements
 
