@@ -32,12 +32,12 @@ def main():
         "--png", 
         action="store_true", 
         default=True, 
-        help="Save as PNG (default)"
+        help="Save as WebP (default)"
     )
     parser.add_argument(
         "--raw", 
         action="store_true", 
-        help="Return raw pixel buffer info instead of PNG"
+        help="Return raw pixel buffer info instead of WebP"
     )
     parser.add_argument(
         "--timeout", 
@@ -122,7 +122,7 @@ def main():
                 return 1
             
             if return_png:
-                # Save PNG to specified file
+                # Save WebP to specified file
                 with open(args.output, "wb") as f:
                     f.write(result)
                 print(f"Screenshot saved to {args.output}")

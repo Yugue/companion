@@ -1,12 +1,14 @@
 """
 Ultra-optimized screenshot capture for macOS using ScreenCaptureKit.
 Maximizes performance through advanced caching and memory management.
+Outputs WebP format for Gemini 2.5 Flash-Lite compatibility.
 """
 import time
 import threading
 from typing import Optional, Union, Tuple
 from pathlib import Path
 from datetime import datetime
+import io
 
 # Core imports
 import objc
@@ -18,10 +20,18 @@ from Quartz.ImageIO import (
     CGImageDestinationCreateWithData,
     CGImageDestinationAddImage,
     CGImageDestinationFinalize,
+    kCGImageDestinationLossyCompressionQuality,
 )
 from Quartz import CIImage, CIContext
-from UniformTypeIdentifiers import UTTypePNG
+from Quartz.CoreGraphics import (
+    CGColorSpaceCreateDeviceRGB,
+    kCGImageAlphaNoneSkipLast,
+)
+from UniformTypeIdentifiers import UTTypeJPEG
 import ScreenCaptureKit
+
+# Import PIL for WebP support
+from PIL import Image
 
 # Protocol
 SCStreamOutput = objc.protocolNamed('SCStreamOutput')
@@ -29,13 +39,16 @@ SCStreamOutput = objc.protocolNamed('SCStreamOutput')
 # Thread-local storage for reusable buffers
 _thread_local = threading.local()
 
-def _get_thread_local_buffer():
-    """Get thread-local NSMutableData buffer for PNG data"""
-    if not hasattr(_thread_local, 'buffer'):
-        _thread_local.buffer = NSMutableData.dataWithCapacity_(2 * 1024 * 1024)  # 2MB pre-allocated
+def _get_thread_local_buffers():
+    """Get thread-local buffers for image conversion"""
+    if not hasattr(_thread_local, 'jpeg_buffer'):
+        _thread_local.jpeg_buffer = NSMutableData.dataWithCapacity_(2 * 1024 * 1024)
+        _thread_local.webp_buffer = io.BytesIO()
     else:
-        _thread_local.buffer.setLength_(0)  # Reset buffer
-    return _thread_local.buffer
+        _thread_local.jpeg_buffer.setLength_(0)
+        _thread_local.webp_buffer.seek(0)
+        _thread_local.webp_buffer.truncate(0)
+    return _thread_local.jpeg_buffer, _thread_local.webp_buffer
 
 # Global cached resources
 _ultra_cache = {
@@ -179,8 +192,8 @@ def _get_ci_context():
         _ci_context = CIContext.context()
     return _ci_context
 
-def _fast_cvpixelbuffer_to_png(pixel_buffer) -> bytes:
-    """Optimized CVPixelBuffer to PNG conversion using CIContext"""
+def _optimized_cvpixelbuffer_to_webp(pixel_buffer) -> bytes:
+    """Optimized CVPixelBuffer to WebP conversion using JPEG intermediate"""
     # Create CIImage from pixel buffer
     ci_image = CIImage.imageWithCVPixelBuffer_(pixel_buffer)
     if not ci_image:
@@ -192,22 +205,33 @@ def _fast_cvpixelbuffer_to_png(pixel_buffer) -> bytes:
     if not cg_image:
         raise RuntimeError("Failed to create CGImage")
     
-    # Get thread-local buffer
-    data = _get_thread_local_buffer()
+    # Get thread-local buffers
+    jpeg_buffer, webp_buffer = _get_thread_local_buffers()
     
-    # Create PNG destination
-    destination = CGImageDestinationCreateWithData(data, UTTypePNG.identifier(), 1, None)
+    # Create JPEG with minimal compression for speed
+    destination = CGImageDestinationCreateWithData(jpeg_buffer, UTTypeJPEG.identifier(), 1, None)
     if not destination:
-        raise RuntimeError("Failed to create destination")
+        raise RuntimeError("Failed to create JPEG destination")
     
-    # Add image without compression options for maximum speed
-    CGImageDestinationAddImage(destination, cg_image, None)
-    success = CGImageDestinationFinalize(destination)
+    # Use high quality for intermediate to preserve details
+    properties = {
+        kCGImageDestinationLossyCompressionQuality: 0.95
+    }
+    CGImageDestinationAddImage(destination, cg_image, properties)
     
-    if not success:
-        raise RuntimeError("Failed to finalize PNG")
+    if not CGImageDestinationFinalize(destination):
+        raise RuntimeError("Failed to finalize JPEG")
     
-    return bytes(data)
+    # Convert JPEG to WebP using PIL
+    jpeg_data = bytes(jpeg_buffer)
+    pil_image = Image.open(io.BytesIO(jpeg_data))
+    
+    # Save as WebP with optimized settings
+    # Quality 85 for good balance, method 4 for speed
+    pil_image.save(webp_buffer, 'WEBP', quality=85, method=4)
+    
+    webp_buffer.seek(0)
+    return webp_buffer.read()
 
 def generate_capture_filename(base_dir: Optional[Path] = None) -> Path:
     """Generate a timestamped filename for captures."""
@@ -219,7 +243,7 @@ def generate_capture_filename(base_dir: Optional[Path] = None) -> Path:
     
     # Fast timestamp generation
     timestamp = f"{datetime.now():%Y%m%d_%H%M%S_%f}"[:-3]
-    filename = f"capture_{timestamp}.png"
+    filename = f"capture_{timestamp}.webp"
     
     return base_dir / filename
 
@@ -233,19 +257,19 @@ def capture_fullscreen_once(
     use_cache: bool = True
 ) -> Optional[Union[bytes, memoryview, Path]]:
     """
-    Ultra-optimized screen capture with maximum performance.
+    Ultra-optimized screen capture with WebP output.
     
     Args:
         width: Target width for GPU downscale (None = native resolution)
         height: Target height for GPU downscale (None = native resolution)
-        return_png: If True, return PNG bytes. Otherwise raise NotImplementedError
+        return_png: If True, return WebP bytes. Otherwise raise NotImplementedError
         timeout_sec: Maximum time to wait for capture
         save_to_file: If True, save to timestamped file and return Path
         capture_dir: Directory to save captures (default: capture/captured/)
         use_cache: Ignored - ultra implementation always uses optimal caching
     
     Returns:
-        PNG bytes, Path to saved file, or None on failure
+        WebP bytes, Path to saved file, or None on failure
         
     Raises:
         PermissionError: If Screen Recording permission is not granted
@@ -255,7 +279,7 @@ def capture_fullscreen_once(
     if not return_png and not save_to_file:
         raise NotImplementedError(
             "Raw pixel buffer access is not supported due to PyObjC limitations. "
-            "Please use return_png=True to get PNG data instead."
+            "Please use return_png=True to get WebP data instead."
         )
     
     # Get display dimensions if needed
@@ -302,12 +326,12 @@ def capture_fullscreen_once(
     if not delegate.buffer:
         raise RuntimeError("No frame captured")
     
-    # Convert to PNG with maximum speed
+    # Convert to WebP with maximum speed
     pixel_buffer = CMSampleBufferGetImageBuffer(delegate.buffer)
     if not pixel_buffer:
         raise RuntimeError("No pixel buffer")
     
-    png_data = _fast_cvpixelbuffer_to_png(pixel_buffer)
+    webp_data = _optimized_cvpixelbuffer_to_webp(pixel_buffer)
     
     # Save if requested
     if save_to_file:
@@ -317,11 +341,11 @@ def capture_fullscreen_once(
         
         # Fast timestamp
         timestamp = f"{datetime.now():%Y%m%d_%H%M%S_%f}"[:-3]
-        filepath = capture_dir / f"capture_{timestamp}.png"
-        filepath.write_bytes(png_data)
+        filepath = capture_dir / f"capture_{timestamp}.webp"
+        filepath.write_bytes(webp_data)
         return filepath
     
-    return png_data
+    return webp_data
 
 # Pre-warm function for maximum first-capture speed
 def prewarm_capture_system():

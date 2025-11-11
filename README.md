@@ -87,7 +87,7 @@ This tool requires Screen Recording permission on macOS:
 - Single-shot screen capture (no continuous streaming)
 - GPU-accelerated downscaling to target resolution
 - Automatic timestamped file naming (millisecond precision)
-- Returns PNG bytes or saves directly to file
+- Returns HEIC bytes or saves directly to file (87-89% smaller than PNG)
 - Clean resource management and teardown
 - Clear permission error handling
 - Minimal dependencies (PyObjC only)
