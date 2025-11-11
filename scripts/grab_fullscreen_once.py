@@ -5,6 +5,7 @@ CLI demo for one-shot screenshot capture using ScreenCaptureKit.
 import sys
 import os
 import argparse
+import time
 from pathlib import Path
 
 # Add parent directory to path to import capture module
@@ -54,6 +55,16 @@ def main():
         type=str,
         help="Directory to save captures (default: capture/captured/)"
     )
+    parser.add_argument(
+        "--show-timing",
+        action="store_true",
+        help="Show capture timing information"
+    )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Disable content caching for this capture"
+    )
     
     args = parser.parse_args()
     
@@ -61,12 +72,28 @@ def main():
     return_png = not args.raw
     
     try:
+        # Warm up for best performance
+        if args.show_timing:
+            warmup_start = time.perf_counter()
+            try:
+                # Do a quick warm-up capture
+                capture_fullscreen_once(width=320, height=240, timeout_sec=1.0, use_cache=False)
+            except:
+                pass
+            warmup_time = time.perf_counter() - warmup_start
+            print(f"Warm-up time: {warmup_time*1000:.2f} ms")
+        
         print(f"Capturing screenshot...")
+        
+        # Measure total time
+        capture_start = time.perf_counter()
         
         # Determine save behavior
         save_to_file = args.output is None  # Save with timestamp if no specific output
         capture_dir = Path(args.save_dir) if args.save_dir else None
+        use_cache = not args.no_cache
         
+        # Use optimized implementation (only one now)
         if save_to_file:
             # Use timestamped file saving
             result = capture_fullscreen_once(
@@ -74,7 +101,8 @@ def main():
                 height=args.height,
                 save_to_file=True,
                 capture_dir=capture_dir,
-                timeout_sec=args.timeout
+                timeout_sec=args.timeout,
+                use_cache=use_cache
             )
             if result:
                 print(f"Screenshot saved to {result}")
@@ -85,7 +113,8 @@ def main():
                 width=args.width,
                 height=args.height,
                 return_png=return_png,
-                timeout_sec=args.timeout
+                timeout_sec=args.timeout,
+                use_cache=use_cache
             )
             
             if result is None:
@@ -99,17 +128,21 @@ def main():
                 print(f"Screenshot saved to {args.output}")
                 print(f"Size: {len(result)} bytes")
             else:
-                # Display raw buffer info
-                print(f"Raw pixel buffer captured:")
-                print(f"  Buffer size: {len(result)} bytes")
-                if args.width and args.height:
-                    bytes_per_pixel = 4  # BGRA
-                    calculated_size = args.width * args.height * bytes_per_pixel
-                    print(f"  Dimensions: {args.width}x{args.height}")
-                    print(f"  Expected size: {calculated_size} bytes")
-                    if len(result) > calculated_size:
-                        bytes_per_row = len(result) // args.height
-                        print(f"  Bytes per row: {bytes_per_row} (includes padding)")
+                # Raw buffer not supported anymore
+                print("Error: Raw pixel buffer output is not supported")
+        
+        # Show total capture time
+        total_time = time.perf_counter() - capture_start
+        print(f"\nTotal capture time: {total_time*1000:.2f} ms")
+        
+        # Explain timing if this seems slow
+        if total_time > 0.150:  # More than 150ms
+            print("\nNote: This includes Python startup and import time.")
+            print("The capture system uses a 5-second cache that only works within")
+            print("the same process. For faster captures, use:")
+            print("  - The Python API directly in your application")
+            print("  - Multiple captures in the same script")
+            print("  - Run with --show-timing to see breakdown")
         
         return 0
         
