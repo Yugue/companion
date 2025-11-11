@@ -1,0 +1,21 @@
+[project]
+name = "ai-screen-companion"
+version = "0.1.0"
+description = "AI-powered screen companion for macOS"
+requires-python = ">=3.8"
+dependencies = [
+    "pyobjc>=12.0",
+    "pyobjc-framework-ScreenCaptureKit>=12.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "black>=22.0",
+    "mypy>=1.0",
+]
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+

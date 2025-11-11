@@ -1,0 +1,3 @@
+pyobjc>=12.0
+pyobjc-framework-ScreenCaptureKit>=12.0
+
