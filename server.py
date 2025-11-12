@@ -263,8 +263,8 @@ class CompanionServer:
             print("   1 - Capture 640x480 (VGA)")
             print("   2 - Capture 800x600 (SVGA)")
             print("   3 - Capture 1024x768 (XGA)")
-            print("   4 - Capture 1366x768 (HD+)")
-            print("   5 - Capture 1280x720 (HD)")
+            print("   4 - Capture 1280x720 (HD)")
+            print("   5 - Capture 1366x768 (HD+)")
             print("   6 - Capture 1920x1080 (Full HD)")
             print("   7 - Capture 2560x1440 (2K)")
             print("   8 - Capture 3840x2160 (4K)")
@@ -335,10 +335,10 @@ class CompanionServer:
                     self.capture_screenshot(1024, 768)
 
                 elif cmd == '4' and self.permission_granted:
-                    self.capture_screenshot(1366, 768)
+                    self.capture_screenshot(1280, 720)
 
                 elif cmd == '5' and self.permission_granted:
-                    self.capture_screenshot(1280, 720)
+                    self.capture_screenshot(1366, 768)
 
                 elif cmd == '6' and self.permission_granted:
                     self.capture_screenshot(1920, 1080)
