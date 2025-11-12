@@ -12,7 +12,7 @@ from typing import Optional, Tuple
 # Add current directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent))
 
-from capture.mac_screencap_once import capture_fullscreen_once, prewarm_capture_system
+from capture.mac_screencap_once import capture_fullscreen_once, prewarm_capture_system, save_webp_to_file
 
 
 class CompanionServer:
@@ -98,49 +98,57 @@ class CompanionServer:
     def capture_screenshot(self, width: int = 1920, height: int = 1080) -> Optional[Path]:
         """Capture screenshot with specified dimensions"""
         try:
+            # Capture WebP data (timing only the capture, not saving)
             start = time.perf_counter()
-            
-            result = capture_fullscreen_once(
+
+            webp_data = capture_fullscreen_once(
                 width=width,
                 height=height,
-                save_to_file=True,
+                save_to_file=False,  # Don't save during capture
                 use_cache=True
             )
-            
+
             elapsed = time.perf_counter() - start
             self.update_stats(elapsed)
-            
-            if result:
-                file_size = result.stat().st_size
-                
+
+            if webp_data:
+                # Save to file (not included in timing)
+                result = save_webp_to_file(webp_data)
+                file_size = len(webp_data)
+
                 # Get resolution name if it's a common one
                 resolution_names = {
                     (640, 480): "VGA",
-                    (800, 600): "SVGA", 
+                    (800, 600): "SVGA",
                     (1024, 768): "XGA",
+                    (1366, 768): "HD+",
                     (1280, 720): "HD",
                     (1920, 1080): "Full HD",
                     (2560, 1440): "2K",
                     (3840, 2160): "4K"
                 }
                 res_name = resolution_names.get((width, height), "Custom")
-                
+
                 print(f"\n📸 Screenshot captured successfully!")
-                print(f"   Time:       {elapsed*1000:.2f} ms")
-                print(f"   Resolution: {width}x{height} ({res_name})")
-                print(f"   File:       {result}")
-                print(f"   Size:       {file_size:,} bytes ({file_size/1024:.1f} KB)")
-                
+                print(f"   Capture Time: {elapsed*1000:.2f} ms (excluding file save)")
+                print(f"   Resolution:   {width}x{height} ({res_name})")
+                print(f"   File:         {result}")
+                print(f"   Size:         {file_size:,} bytes ({file_size/1024:.1f} KB)")
+
                 # Show performance indicator
-                if elapsed < 0.060:
-                    print(f"   Speed:      ⚡ Excellent (<60ms)")
+                if elapsed < 0.050:
+                    print(f"   Speed:        ⚡ Excellent (<50ms)")
+                elif elapsed < 0.070:
+                    print(f"   Speed:        ✅ Good (<70ms)")
                 elif elapsed < 0.090:
-                    print(f"   Speed:      ✅ Good (<90ms)")
+                    print(f"   Speed:        👍 Normal (<90ms)")
                 else:
-                    print(f"   Speed:      ⏱️  Normal (>90ms)")
-                    
-            return result
-            
+                    print(f"   Speed:        ⏱️  Slow (>90ms)")
+
+                return result
+
+            return None
+
         except Exception as e:
             print(f"\n❌ Capture failed: {e}")
             return None
@@ -168,34 +176,40 @@ class CompanionServer:
     def capture_fullscreen(self) -> Optional[Path]:
         """Capture fullscreen at native resolution"""
         try:
+            # Capture WebP data (timing only the capture, not saving)
             start = time.perf_counter()
-            
-            result = capture_fullscreen_once(
-                save_to_file=True,
+
+            webp_data = capture_fullscreen_once(
+                save_to_file=False,  # Don't save during capture
                 use_cache=True
             )
-            
+
             elapsed = time.perf_counter() - start
             self.update_stats(elapsed)
-            
-            if result:
-                file_size = result.stat().st_size
+
+            if webp_data:
+                # Save to file (not included in timing)
+                result = save_webp_to_file(webp_data)
+                file_size = len(webp_data)
+
                 print(f"\n📸 Fullscreen captured successfully!")
-                print(f"   Time:       {elapsed*1000:.2f} ms")
-                print(f"   Resolution: Native")
-                print(f"   File:       {result}")
-                print(f"   Size:       {file_size:,} bytes ({file_size/1024:.1f} KB)")
-                
+                print(f"   Capture Time: {elapsed*1000:.2f} ms (excluding file save)")
+                print(f"   Resolution:   Native")
+                print(f"   File:         {result}")
+                print(f"   Size:         {file_size:,} bytes ({file_size/1024:.1f} KB)")
+
                 # Show performance indicator
                 if elapsed < 0.080:
-                    print(f"   Speed:      ⚡ Excellent (<80ms)")
+                    print(f"   Speed:        ⚡ Excellent (<80ms)")
                 elif elapsed < 0.120:
-                    print(f"   Speed:      ✅ Good (<120ms)")
+                    print(f"   Speed:        ✅ Good (<120ms)")
                 else:
-                    print(f"   Speed:      ⏱️  Normal (>120ms)")
-                    
-            return result
-            
+                    print(f"   Speed:        ⏱️  Normal (>120ms)")
+
+                return result
+
+            return None
+
         except Exception as e:
             print(f"\n❌ Capture failed: {e}")
             return None
@@ -249,10 +263,11 @@ class CompanionServer:
             print("   1 - Capture 640x480 (VGA)")
             print("   2 - Capture 800x600 (SVGA)")
             print("   3 - Capture 1024x768 (XGA)")
-            print("   4 - Capture 1280x720 (HD)")
-            print("   5 - Capture 1920x1080 (Full HD)")
-            print("   6 - Capture 2560x1440 (2K)")
-            print("   7 - Capture 3840x2160 (4K)")
+            print("   4 - Capture 1366x768 (HD+)")
+            print("   5 - Capture 1280x720 (HD)")
+            print("   6 - Capture 1920x1080 (Full HD)")
+            print("   7 - Capture 2560x1440 (2K)")
+            print("   8 - Capture 3840x2160 (4K)")
             print("   f - Capture fullscreen (native resolution)")
             print("   c - Custom resolution")
             print("   s - Show capture statistics")
@@ -318,17 +333,20 @@ class CompanionServer:
                     
                 elif cmd == '3' and self.permission_granted:
                     self.capture_screenshot(1024, 768)
-                    
+
                 elif cmd == '4' and self.permission_granted:
-                    self.capture_screenshot(1280, 720)
-                    
+                    self.capture_screenshot(1366, 768)
+
                 elif cmd == '5' and self.permission_granted:
-                    self.capture_screenshot(1920, 1080)
-                    
+                    self.capture_screenshot(1280, 720)
+
                 elif cmd == '6' and self.permission_granted:
-                    self.capture_screenshot(2560, 1440)
-                    
+                    self.capture_screenshot(1920, 1080)
+
                 elif cmd == '7' and self.permission_granted:
+                    self.capture_screenshot(2560, 1440)
+
+                elif cmd == '8' and self.permission_granted:
                     self.capture_screenshot(3840, 2160)
                     
                 elif cmd == 'c' and self.permission_granted:
@@ -341,7 +359,7 @@ class CompanionServer:
                 elif cmd == 's' and self.permission_granted:
                     self.show_statistics()
                     
-                elif cmd in ['1', '2', '3', '4', '5', '6', '7', 'c', 'f', 's'] and not self.permission_granted:
+                elif cmd in ['1', '2', '3', '4', '5', '6', '7', '8', 'c', 'f', 's'] and not self.permission_granted:
                     print("❌ Screen Recording permission required for capture functions.")
                     print("   Use 'p' to check permissions again.")
                     

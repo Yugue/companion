@@ -12,43 +12,45 @@ import io
 
 # Core imports
 import objc
-from Foundation import NSObject, NSMutableData
+from Foundation import NSObject
 import dispatch
 from CoreMedia import CMSampleBufferGetImageBuffer
-from Quartz.CoreVideo import kCVPixelFormatType_32BGRA
-from Quartz.ImageIO import (
-    CGImageDestinationCreateWithData,
-    CGImageDestinationAddImage,
-    CGImageDestinationFinalize,
-    kCGImageDestinationLossyCompressionQuality,
+from Quartz.CoreVideo import (
+    kCVPixelFormatType_32BGRA,
+    CVPixelBufferGetWidth,
+    CVPixelBufferGetHeight,
+    CVPixelBufferLockBaseAddress,
+    CVPixelBufferUnlockBaseAddress,
+    CVPixelBufferGetBytesPerRow,
+    CVPixelBufferGetBaseAddress,
+    kCVPixelBufferLock_ReadOnly
 )
 from Quartz import CIImage, CIContext
 from Quartz.CoreGraphics import (
     CGColorSpaceCreateDeviceRGB,
-    kCGImageAlphaNoneSkipLast,
+    kCGImageAlphaNoneSkipLast
 )
-from UniformTypeIdentifiers import UTTypeJPEG
 import ScreenCaptureKit
 
-# Import PIL for WebP support
+# Try to import optimized libraries, fall back to PIL if not available
+try:
+    import numpy as np
+    import cv2
+    _USE_OPTIMIZED = True
+except ImportError as e:
+    import warnings
+    warnings.warn(f"numpy/cv2 not available ({e}), using slower PIL fallback. Install with: pip install numpy opencv-python")
+    np = None
+    cv2 = None
+    _USE_OPTIMIZED = False
+
+# Always import PIL as it's used in fallback
 from PIL import Image
 
 # Protocol
 SCStreamOutput = objc.protocolNamed('SCStreamOutput')
 
-# Thread-local storage for reusable buffers
-_thread_local = threading.local()
-
-def _get_thread_local_buffers():
-    """Get thread-local buffers for image conversion"""
-    if not hasattr(_thread_local, 'jpeg_buffer'):
-        _thread_local.jpeg_buffer = NSMutableData.dataWithCapacity_(2 * 1024 * 1024)
-        _thread_local.webp_buffer = io.BytesIO()
-    else:
-        _thread_local.jpeg_buffer.setLength_(0)
-        _thread_local.webp_buffer.seek(0)
-        _thread_local.webp_buffer.truncate(0)
-    return _thread_local.jpeg_buffer, _thread_local.webp_buffer
+# No longer need thread-local buffers since we removed JPEG intermediate
 
 # Global cached resources
 _ultra_cache = {
@@ -148,6 +150,9 @@ def _get_or_create_stream_resources(width: int, height: int) -> Tuple:
     config.setHeight_(height)
     config.setPixelFormat_(kCVPixelFormatType_32BGRA)
     config.setShowsCursor_(False)
+    # Optimize for low latency
+    # Note: setMinimumFrameInterval_ requires CMTime struct, skip for now
+    # config.setQueueDepth_(1)  # Minimal buffering - may not be available
     
     # Create or reuse filter
     if _ultra_cache['filter'] is None:
@@ -192,60 +197,241 @@ def _get_ci_context():
         _ci_context = CIContext.context()
     return _ci_context
 
-def _optimized_cvpixelbuffer_to_webp(pixel_buffer) -> bytes:
-    """Optimized CVPixelBuffer to WebP conversion using JPEG intermediate"""
+def _optimized_cvpixelbuffer_to_webp_cv2(pixel_buffer, quality: int = 85) -> bytes:
+    """Ultra-fast direct CVPixelBuffer to WebP using OpenCV"""
+    if not _USE_OPTIMIZED:
+        return _optimized_cvpixelbuffer_to_webp_pil(pixel_buffer, quality)
+
+    try:
+        # Create CIImage from pixel buffer
+        ci_image = CIImage.imageWithCVPixelBuffer_(pixel_buffer)
+        if not ci_image:
+            return _optimized_cvpixelbuffer_to_webp_pil(pixel_buffer, quality)
+
+        # Use GPU context for fast conversion
+        context = _get_ci_context()
+        extent = ci_image.extent()
+        width = int(extent.size.width)
+        height = int(extent.size.height)
+
+        # Create CGImage
+        cg_image = context.createCGImage_fromRect_(ci_image, extent)
+        if not cg_image:
+            return _optimized_cvpixelbuffer_to_webp_pil(pixel_buffer, quality)
+
+        # Direct CGImage to raw pixels
+        from Quartz.CoreGraphics import (
+            CGDataProviderCopyData,
+            CGImageGetDataProvider,
+            CGImageGetBytesPerRow
+        )
+
+        # Get raw pixel data
+        data_provider = CGImageGetDataProvider(cg_image)
+        pixel_data = CGDataProviderCopyData(data_provider)
+
+        # Convert to numpy array directly
+        import ctypes
+        from Foundation import NSData
+
+        ns_data = NSData.dataWithData_(pixel_data)
+        bytes_per_row = CGImageGetBytesPerRow(cg_image)
+
+        # Create numpy array directly from NSData bytes
+        # NSData can be converted directly to bytes
+        raw_data = bytes(ns_data)
+        raw_array = np.frombuffer(raw_data, dtype=np.uint8)
+
+        # Reshape considering row padding
+        total_bytes = len(raw_array)
+        expected_bytes = height * bytes_per_row
+
+        # Handle size mismatch
+        if total_bytes != expected_bytes:
+            # Calculate actual dimensions from data
+            actual_height = total_bytes // bytes_per_row
+            if actual_height > 0:
+                raw_array = raw_array[:actual_height * bytes_per_row]
+                height = actual_height
+            else:
+                raise ValueError(f"Invalid data size: {total_bytes} bytes, expected {expected_bytes}")
+
+        if bytes_per_row == width * 4:
+            rgba_image = raw_array.reshape((height, width, 4))
+        else:
+            # Handle row padding
+            padded = raw_array.reshape((height, bytes_per_row))
+            rgba_image = padded[:, :width * 4].reshape((height, width, 4))
+
+        # CoreGraphics provides RGBA format, OpenCV expects BGR
+        # Convert RGBA to BGR: R->B, G->G, B->R, drop A
+        bgr_image = rgba_image[:, :, [2, 1, 0]]  # Swap R and B channels
+
+        # Direct encode to WebP with OpenCV
+        encode_params = [cv2.IMWRITE_WEBP_QUALITY, quality]
+        success, webp_data = cv2.imencode('.webp', bgr_image, encode_params)
+
+        if not success:
+            return _optimized_cvpixelbuffer_to_webp_pil(pixel_buffer, quality)
+
+        return webp_data.tobytes()
+
+    except Exception:
+        return _optimized_cvpixelbuffer_to_webp_pil(pixel_buffer, quality)
+
+def _direct_cgimage_to_webp(cg_image, width, height, quality: int = 85) -> bytes:
+    """Direct CGImage to WebP conversion without JPEG intermediate"""
+    # Use OpenCV if available for faster conversion
+    if _USE_OPTIMIZED:
+        from Quartz.CoreGraphics import (
+            CGDataProviderCopyData,
+            CGImageGetDataProvider,
+            CGImageGetBytesPerRow
+        )
+        from Foundation import NSData
+        import numpy as np
+
+        # Get raw pixel data
+        data_provider = CGImageGetDataProvider(cg_image)
+        pixel_data = CGDataProviderCopyData(data_provider)
+        ns_data = NSData.dataWithData_(pixel_data)
+        raw_data = bytes(ns_data)
+        raw_array = np.frombuffer(raw_data, dtype=np.uint8)
+
+        # Handle row padding
+        bytes_per_row = CGImageGetBytesPerRow(cg_image)
+        total_bytes = len(raw_array)
+        expected_bytes = height * bytes_per_row
+
+        # Handle size mismatch
+        if total_bytes != expected_bytes:
+            actual_height = total_bytes // bytes_per_row
+            if actual_height > 0:
+                raw_array = raw_array[:actual_height * bytes_per_row]
+                height = actual_height
+            else:
+                raise ValueError(f"Invalid data size: {total_bytes} bytes")
+
+        if bytes_per_row == width * 4:
+            rgba_image =raw_array.reshape((height, width, 4))
+        else:
+            padded = raw_array.reshape((height, bytes_per_row))
+            rgba_image =padded[:, :width * 4].reshape((height, width, 4))
+
+        # CoreGraphics actually provides RGBA format, OpenCV expects BGR
+        # Convert RGBA to BGR: R->B, G->G, B->R, drop A
+        bgr_image = rgba_image[:, :, [2, 1, 0]]  # Swap R and B channels
+
+        # Direct WebP encoding with OpenCV
+        encode_params = [cv2.IMWRITE_WEBP_QUALITY, quality]
+        success, webp_data = cv2.imencode('.webp', bgr_image, encode_params)
+
+        if success:
+            return webp_data.tobytes()
+
+    # Fallback to PIL
+    from Quartz.CoreGraphics import (
+        CGDataProviderCopyData,
+        CGImageGetDataProvider,
+        CGImageGetBytesPerRow
+    )
+    from Foundation import NSData
+    import numpy as np
+
+    data_provider = CGImageGetDataProvider(cg_image)
+    pixel_data = CGDataProviderCopyData(data_provider)
+    ns_data = NSData.dataWithData_(pixel_data)
+    raw_data = bytes(ns_data)
+    raw_array = np.frombuffer(raw_data, dtype=np.uint8)
+
+    bytes_per_row = CGImageGetBytesPerRow(cg_image)
+    total_bytes = len(raw_array)
+    expected_bytes = height * bytes_per_row
+
+    # Handle size mismatch
+    if total_bytes != expected_bytes:
+        actual_height = total_bytes // bytes_per_row
+        if actual_height > 0:
+            raw_array = raw_array[:actual_height * bytes_per_row]
+            height = actual_height
+        else:
+            raise ValueError(f"Invalid data size: {total_bytes} bytes")
+
+    if bytes_per_row == width * 4:
+        rgba_image = raw_array.reshape((height, width, 4))
+    else:
+        padded = raw_array.reshape((height, bytes_per_row))
+        rgba_image = padded[:, :width * 4].reshape((height, width, 4))
+
+    # CoreGraphics provides RGBA format, PIL expects RGB
+    # Just drop the alpha channel
+    rgb_image = rgba_image[:, :, :3]  # Take R, G, B channels
+
+    pil_image = Image.fromarray(rgb_image, mode='RGB')
+    webp_buffer = io.BytesIO()
+    pil_image.save(webp_buffer, 'WEBP', quality=quality, method=0)
+
+    webp_buffer.seek(0)
+    return webp_buffer.read()
+
+def _optimized_cvpixelbuffer_to_webp_pil(pixel_buffer, quality: int = 85) -> bytes:
+    """Direct CVPixelBuffer to WebP conversion without JPEG intermediate"""
     # Create CIImage from pixel buffer
     ci_image = CIImage.imageWithCVPixelBuffer_(pixel_buffer)
     if not ci_image:
         raise RuntimeError("Failed to create CIImage")
-    
+
     # Use shared GPU context
     context = _get_ci_context()
-    cg_image = context.createCGImage_fromRect_(ci_image, ci_image.extent())
+    extent = ci_image.extent()
+    cg_image = context.createCGImage_fromRect_(ci_image, extent)
     if not cg_image:
         raise RuntimeError("Failed to create CGImage")
-    
-    # Get thread-local buffers
-    jpeg_buffer, webp_buffer = _get_thread_local_buffers()
-    
-    # Create JPEG with minimal compression for speed
-    destination = CGImageDestinationCreateWithData(jpeg_buffer, UTTypeJPEG.identifier(), 1, None)
-    if not destination:
-        raise RuntimeError("Failed to create JPEG destination")
-    
-    # Use high quality for intermediate to preserve details
-    properties = {
-        kCGImageDestinationLossyCompressionQuality: 0.95
-    }
-    CGImageDestinationAddImage(destination, cg_image, properties)
-    
-    if not CGImageDestinationFinalize(destination):
-        raise RuntimeError("Failed to finalize JPEG")
-    
-    # Convert JPEG to WebP using PIL
-    jpeg_data = bytes(jpeg_buffer)
-    pil_image = Image.open(io.BytesIO(jpeg_data))
-    
-    # Save as WebP with optimized settings
-    # Quality 85 for good balance, method 4 for speed
-    pil_image.save(webp_buffer, 'WEBP', quality=85, method=4)
-    
-    webp_buffer.seek(0)
-    return webp_buffer.read()
+
+    # Get dimensions
+    width = int(extent.size.width)
+    height = int(extent.size.height)
+
+    # Direct conversion without JPEG intermediate
+    return _direct_cgimage_to_webp(cg_image, width, height, quality)
+
+def _optimized_cvpixelbuffer_to_webp(pixel_buffer, quality: int = 85) -> bytes:
+    """Choose best available WebP conversion method"""
+    if _USE_OPTIMIZED:
+        # Use OpenCV for fastest conversion
+        return _optimized_cvpixelbuffer_to_webp_cv2(pixel_buffer, quality)
+    else:
+        # Use PIL method without JPEG intermediate
+        return _optimized_cvpixelbuffer_to_webp_pil(pixel_buffer, quality)
 
 def generate_capture_filename(base_dir: Optional[Path] = None) -> Path:
     """Generate a timestamped filename for captures."""
     if base_dir is None:
         base_dir = Path(__file__).parent / "captured"
-    
+
     # Ensure directory exists
     base_dir.mkdir(exist_ok=True)
-    
+
     # Fast timestamp generation
     timestamp = f"{datetime.now():%Y%m%d_%H%M%S_%f}"[:-3]
     filename = f"capture_{timestamp}.webp"
-    
+
     return base_dir / filename
+
+def save_webp_to_file(webp_data: bytes, capture_dir: Optional[Path] = None) -> Path:
+    """
+    Save WebP data to a timestamped file.
+
+    Args:
+        webp_data: WebP image data
+        capture_dir: Directory to save captures (default: capture/captured/)
+
+    Returns:
+        Path to saved file
+    """
+    filepath = generate_capture_filename(capture_dir)
+    filepath.write_bytes(webp_data)
+    return filepath
 
 def capture_fullscreen_once(
     width: Optional[int] = None,
@@ -331,20 +517,14 @@ def capture_fullscreen_once(
     if not pixel_buffer:
         raise RuntimeError("No pixel buffer")
     
-    webp_data = _optimized_cvpixelbuffer_to_webp(pixel_buffer)
-    
-    # Save if requested
+    # Use optimized conversion with quality parameter
+    webp_data = _optimized_cvpixelbuffer_to_webp(pixel_buffer, quality=85)
+
+    # Save if requested (using separate function)
     if save_to_file:
-        if capture_dir is None:
-            capture_dir = Path(__file__).parent / "captured"
-        capture_dir.mkdir(exist_ok=True)
-        
-        # Fast timestamp
-        timestamp = f"{datetime.now():%Y%m%d_%H%M%S_%f}"[:-3]
-        filepath = capture_dir / f"capture_{timestamp}.webp"
-        filepath.write_bytes(webp_data)
+        filepath = save_webp_to_file(webp_data, capture_dir)
         return filepath
-    
+
     return webp_data
 
 # Pre-warm function for maximum first-capture speed

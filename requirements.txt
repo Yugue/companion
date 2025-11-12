@@ -1,5 +1,11 @@
+# Core dependencies for screen capture
 pyobjc>=12.0
 pyobjc-framework-ScreenCaptureKit>=12.0
+
+# Image processing and WebP support
 Pillow>=10.0.0
 numpy>=1.24.0
+
+# Optimized WebP conversion (highly recommended for best performance)
+opencv-python>=4.8.0
 
