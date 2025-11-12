@@ -1,0 +1,25 @@
+venv/
+
+env/
+
+__pycache__/
+
+*.pyc (Compiled Python files)
+
+*.pyd
+
+*.eggdist/
+
+build/
+
+*.egg-info/
+
+wheels/
+
+*.whl
+
+.env
+
+.idea/
+
+.claude/

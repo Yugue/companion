@@ -9,3 +9,7 @@ numpy>=1.24.0
 # Optimized WebP conversion (highly recommended for best performance)
 opencv-python>=4.8.0
 
+# Gemini API integration
+google-generativeai>=0.3.0
+python-dotenv>=1.0.0
+

@@ -127,3 +127,94 @@ The ultra-optimized implementation achieves exceptional performance:
 - Python 3.8+
 - Screen Recording permission
 
+
+## Gemini Vision Integration
+
+Analyze screenshots using Google's Gemini 2.5 Flash-Lite model for AI-powered image understanding.
+
+### Setup
+
+1. Get a Gemini API key from [Google AI Studio](https://makersuite.google.com/app/apikey)
+2. Add it to `.env` file in the repository root:
+```bash
+GEMINI_API_KEY=your_api_key_here
+```
+
+### Usage
+
+#### Command Line
+```bash
+# Analyze the latest capture with a prompt
+python scripts/analyze_last_capture.py --prompt "What's on the screen?"
+
+# Use the more powerful Flash model
+python scripts/analyze_last_capture.py --prompt "Describe this UI" --model gemini-2.5-flash
+
+# Disable streaming for batch processing
+python scripts/analyze_last_capture.py --prompt "Find any errors" --nostream
+
+# Custom captures directory
+python scripts/analyze_last_capture.py --prompt "Analyze this" --dir custom_captures/
+```
+
+#### Python API
+```python
+from vision.gemini_client import analyze_latest_capture_inline_sync
+
+# Streaming response (default)
+result = analyze_latest_capture_inline_sync(
+    prompt="What's on the screen?",
+    captures_dir="captures",
+    model="gemini-2.5-flash-lite",
+    stream=True
+)
+
+# Non-streaming response
+result = analyze_latest_capture_inline_sync(
+    prompt="Describe this image",
+    stream=False
+)
+```
+
+### Model Specifications
+
+#### Gemini 2.5 Flash-Lite (Default)
+- **Purpose**: Optimized for low latency and cost efficiency
+- **Supported formats**: PNG, JPEG, WebP (up to 7 MB per image)
+- **Best for**: Quick analysis, UI understanding, error detection
+
+#### Gemini 2.5 Flash
+- **Purpose**: More capable model for complex analysis
+- **Supported formats**: Same as Flash-Lite
+- **Best for**: Detailed descriptions, complex reasoning
+
+### Technical Details
+
+- **Image format**: WebP (standardized for reduced upload time)
+- **Inline limit**: 20 MB total request size (image + prompt)
+- **Streaming**: Enabled by default for optimal TTFT
+- **Retries**: Automatic exponential backoff for rate limits
+- **Validation**: Automatic MIME type and size checking
+
+### Tips for Best Results
+
+1. **Keep prompts concise** - Shorter prompts reduce latency
+2. **One image per request** - Optimized for single screenshot analysis
+3. **Use Flash-Lite by default** - Faster and more cost-effective
+4. **Enable streaming** - See results as they arrive
+5. **Capture at appropriate resolution** - Lower resolution = faster upload
+
+### Error Handling
+
+The module provides clear error messages for:
+- Missing or invalid API key
+- No WebP files found
+- Wrong MIME type
+- File size exceeding 20 MB limit
+- Network and API errors
+
+For files ≥ 20 MB, you'll see:
+```
+"Inline requests must be < 20 MB. Downscale/compress the image or use the Files API."
+```
+
