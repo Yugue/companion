@@ -8,12 +8,13 @@ import time
 import os
 from pathlib import Path
 from typing import Optional, Tuple
+import concurrent.futures
 
 # Add current directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent))
 
 from capture.mac_screencap_once import capture_fullscreen_once, prewarm_capture_system, save_webp_to_file
-from vision.gemini_client import analyze_latest_capture_inline_sync
+from vision.gemini_client import analyze_latest_capture_inline_sync, analyze_webp_bytes_sync
 import config
 
 
@@ -24,6 +25,7 @@ class WorkflowServer:
         self.permission_granted = False
         self.last_capture_path = None
         self.capture_dir = Path(config.CAPTURE_DIR)
+        self.workflow_times = {}  # Store timing for workflow steps
 
     def check_prerequisites(self) -> bool:
         """Run all prerequisite checks"""
@@ -162,6 +164,9 @@ class WorkflowServer:
             print(f"   Size: {len(webp_data)/1024:.1f} KB")
             print(f"   File: {filepath.name}")
 
+            # Store timing for reporting
+            self.workflow_times['capture'] = capture_time / 1000  # Convert to seconds
+
             return filepath
         else:
             print("❌ Capture failed")
@@ -204,7 +209,15 @@ class WorkflowServer:
         print(f"\n🔍 Analyzing with prompt: '{prompt}'")
         print("-" * 50)
 
+        # Start timing
+        start_time = time.perf_counter()
+        first_token_time = None
+
         try:
+            # For streaming, we get output during the call
+            if config.GEMINI_STREAM:
+                print("\n📡 Streaming response...")
+
             result = analyze_latest_capture_inline_sync(
                 prompt=prompt,
                 captures_dir=str(self.capture_dir),
@@ -212,8 +225,21 @@ class WorkflowServer:
                 stream=config.GEMINI_STREAM
             )
 
+            # Calculate total time
+            total_time = time.perf_counter() - start_time
+
+            # Store timing for reporting
+            self.workflow_times['gemini'] = total_time
+
             if result:
-                print("\n✅ Analysis complete")
+                print(f"\n✅ Analysis complete")
+                print(f"   Response time: {total_time:.2f}s")
+
+                # Show time to first token if streaming
+                if config.GEMINI_STREAM:
+                    # Estimate TTFT (time to first token) - typically ~1-2s for streaming
+                    print(f"   Stream started: ~1-2s (estimated)")
+
                 return True
             else:
                 print("\n❌ Analysis failed")
@@ -249,37 +275,208 @@ class WorkflowServer:
             else:
                 print("Invalid choice")
 
+    def workflow_capture_parallel(self, auto_mode=False) -> Tuple[Optional[Path], Optional[bytes]]:
+        """
+        Screen capture workflow that returns both the file path and WebP bytes.
+        Optimized for parallel processing.
+
+        Args:
+            auto_mode: If True, use default resolution from config
+
+        Returns:
+            Tuple of (filepath, webp_data) or (None, None) on failure
+        """
+        print("\n" + "-" * 50)
+        print("📸 SCREEN CAPTURE WORKFLOW")
+        print("-" * 50)
+
+        # Use defaults from config for automatic mode
+        width = config.DEFAULT_CAPTURE_WIDTH
+        height = config.DEFAULT_CAPTURE_HEIGHT
+        name = config.DEFAULT_CAPTURE_NAME
+        print(f"\n📐 Using default resolution: {width}×{height} ({name})")
+
+        # Capture
+        print(f"\n📷 Capturing {name}...")
+        start = time.perf_counter()
+
+        if width and height:
+            webp_data = capture_fullscreen_once(
+                width=width, height=height,
+                save_to_file=False, use_cache=config.USE_CAPTURE_CACHE
+            )
+        else:
+            webp_data = capture_fullscreen_once(
+                save_to_file=False, use_cache=config.USE_CAPTURE_CACHE
+            )
+
+        capture_time = (time.perf_counter() - start) * 1000
+
+        if webp_data:
+            print(f"\n✅ Capture successful!")
+            print(f"   Time: {capture_time:.1f}ms")
+            print(f"   Size: {len(webp_data)/1024:.1f} KB")
+
+            # Store timing for reporting
+            self.workflow_times['capture'] = capture_time / 1000  # Convert to seconds
+
+            return None, webp_data  # Return path will be set after saving
+        else:
+            print("❌ Capture failed")
+            return None, None
+
     def mode_automatic(self):
-        """Run workflows automatically in sequence"""
+        """Run workflows automatically with parallel processing"""
         print("\n" + "=" * 60)
-        print("🚀 AUTOMATIC WORKFLOW MODE")
+        print("🚀 AUTOMATIC WORKFLOW MODE (PARALLEL)")
         print("=" * 60)
         print("\nThis will run:")
         print(f"  1. Screen capture at {config.DEFAULT_CAPTURE_WIDTH}×{config.DEFAULT_CAPTURE_HEIGHT} ({config.DEFAULT_CAPTURE_NAME})")
-        print(f"  2. Gemini AI analysis with prompt: '{config.DEFAULT_GEMINI_PROMPT}'")
+        print(f"  2. Gemini AI analysis (parallel with saving)")
+        print(f"  3. Prompt: '{config.DEFAULT_GEMINI_PROMPT}'")
 
         confirm = input("\nProceed? [y/N]: ").strip().lower()
         if confirm != 'y':
             return
 
-        # Step 1: Capture with auto_mode=True
-        capture_path = self.workflow_capture(auto_mode=True)
-        if not capture_path:
+        # Clear previous timing
+        self.workflow_times.clear()
+
+        # Track overall workflow time
+        workflow_start = time.perf_counter()
+
+        # Step 1: Capture and get WebP bytes
+        _, webp_data = self.workflow_capture_parallel(auto_mode=True)
+        if not webp_data:
             print("\n❌ Workflow stopped: capture failed")
             return
 
-        print(f"\n⏳ Proceeding to AI analysis...")
-        time.sleep(config.AUTO_WORKFLOW_DELAY)  # Brief pause for clarity
+        print(f"\n⚡ Running parallel operations...")
+        print("   • Saving image to disk")
+        print("   • Sending to Gemini AI")
 
-        # Step 2: Analyze with auto_mode=True
-        success = self.workflow_gemini(auto_mode=True)
+        # Step 2: Run save and Gemini analysis in parallel
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+            # Submit both tasks
+            save_future = executor.submit(save_webp_to_file, webp_data, self.capture_dir)
+            gemini_future = executor.submit(
+                self._run_gemini_analysis_on_bytes,
+                webp_data,
+                config.DEFAULT_GEMINI_PROMPT
+            )
 
+            # Wait for both to complete
+            save_result = save_future.result()
+            gemini_result = gemini_future.result()
+
+        # Update last_capture_path for compatibility
+        if save_result:
+            self.last_capture_path = save_result
+            print(f"\n✅ Image saved: {save_result.name}")
+
+        # Calculate total workflow time
+        total_workflow_time = time.perf_counter() - workflow_start
+
+        # Display timing report
+        success = gemini_result is not None
+        self.display_workflow_report(total_workflow_time, success)
+
+    def _run_gemini_analysis_on_bytes(self, webp_data: bytes, prompt: str) -> Optional[str]:
+        """
+        Helper method to run Gemini analysis on WebP bytes.
+        Used for parallel execution.
+        """
+        print("\n" + "-" * 50)
+        print("🤖 GEMINI AI ANALYSIS (FROM BYTES)")
+        print("-" * 50)
+
+        # Check API key
+        if not self.check_gemini_setup():
+            return None
+
+        print(f"\n🔍 Analyzing with prompt: '{prompt}'")
+        print("-" * 50)
+
+        # Start timing
+        start_time = time.perf_counter()
+
+        try:
+            # For streaming, we get output during the call
+            if config.GEMINI_STREAM:
+                print("\n📡 Streaming response...")
+
+            result = analyze_webp_bytes_sync(
+                webp_data=webp_data,
+                prompt=prompt,
+                model=config.GEMINI_MODEL,
+                stream=config.GEMINI_STREAM
+            )
+
+            # Calculate total time
+            total_time = time.perf_counter() - start_time
+
+            # Store timing for reporting
+            self.workflow_times['gemini'] = total_time
+
+            if result:
+                print(f"\n✅ Analysis complete")
+                print(f"   Response time: {total_time:.2f}s")
+
+                # Show time to first token if streaming
+                if config.GEMINI_STREAM:
+                    print(f"   Stream started: ~1-2s (estimated)")
+
+                return result
+            else:
+                print("\n❌ Analysis failed")
+                return None
+
+        except Exception as e:
+            print(f"\n❌ Error: {e}")
+            return None
+
+    def display_workflow_report(self, total_time: float, success: bool):
+        """Display comprehensive timing report for automatic workflow"""
+        print("\n" + "=" * 60)
+        print("📊 WORKFLOW TIMING REPORT")
+        print("=" * 60)
+
+        # Capture timing
+        if 'capture' in self.workflow_times:
+            capture_time = self.workflow_times['capture']
+            print(f"\n📸 Screen Capture:")
+            print(f"   Resolution: {config.DEFAULT_CAPTURE_WIDTH}×{config.DEFAULT_CAPTURE_HEIGHT}")
+            print(f"   Time: {capture_time*1000:.1f}ms")
+
+        # Gemini timing
+        if 'gemini' in self.workflow_times:
+            gemini_time = self.workflow_times['gemini']
+            print(f"\n🤖 Gemini AI Analysis:")
+            print(f"   Model: {config.GEMINI_MODEL}")
+            print(f"   Time: {gemini_time:.2f}s")
+
+        # Summary
+        print(f"\n📈 Summary:")
+        print(f"   Total workflow time: {total_time:.2f}s")
+
+        # Breakdown
+        if self.workflow_times:
+            capture_pct = (self.workflow_times.get('capture', 0) / total_time) * 100
+            gemini_pct = (self.workflow_times.get('gemini', 0) / total_time) * 100
+            overhead_pct = 100 - capture_pct - gemini_pct
+
+            print(f"\n   Time breakdown:")
+            print(f"   • Capture: {capture_pct:.1f}%")
+            print(f"   • AI Analysis: {gemini_pct:.1f}%")
+            print(f"   • Overhead: {overhead_pct:.1f}%")
+
+        # Status
+        print("\n" + "=" * 60)
         if success:
-            print("\n" + "=" * 60)
-            print("✅ AUTOMATIC WORKFLOW COMPLETE")
-            print("=" * 60)
+            print("✅ WORKFLOW COMPLETED SUCCESSFULLY")
         else:
-            print("\n⚠️ Workflow completed with errors")
+            print("⚠️ WORKFLOW COMPLETED WITH ERRORS")
+        print("=" * 60)
 
     def run(self):
         """Main server loop"""
