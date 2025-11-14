@@ -21,16 +21,16 @@ CAPTURE_TIMEOUT_SEC = 3.0
 # Default prompt for automatic workflow
 DEFAULT_GEMINI_PROMPT = "What do you see on screen"
 
-# Gemini model selection
-GEMINI_MODEL = "gemini-2.5-flash-lite"  # Options: "gemini-2.5-flash-lite", "gemini-2.5-flash"
+# Gemini model - using flash-lite for best speed
+GEMINI_MODEL = "gemini-2.5-flash-lite"
 
-# Streaming response
+# Streaming for faster time-to-first-token
 GEMINI_STREAM = True
 
 # ========== WORKFLOW SETTINGS ==========
 
 # Delay between automatic workflow steps (seconds)
-AUTO_WORKFLOW_DELAY = 1.0
+AUTO_WORKFLOW_DELAY = 0.0  # No delay for maximum speed in fast mode
 
 # ========== RESOLUTION PRESETS ==========
 

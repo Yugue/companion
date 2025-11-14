@@ -10,7 +10,7 @@ from pathlib import Path
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from vision.gemini_client import analyze_latest_capture_inline_sync
+from vision.gemini import analyze_latest_capture_inline_sync
 
 
 def main():

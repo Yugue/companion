@@ -159,7 +159,7 @@ python scripts/analyze_last_capture.py --prompt "Analyze this" --dir custom_capt
 
 #### Python API
 ```python
-from vision.gemini_client import analyze_latest_capture_inline_sync
+from vision.gemini import analyze_latest_capture_inline_sync
 
 # Streaming response (default)
 result = analyze_latest_capture_inline_sync(

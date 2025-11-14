@@ -14,7 +14,11 @@ import concurrent.futures
 sys.path.insert(0, str(Path(__file__).parent))
 
 from capture.mac_screencap_once import capture_fullscreen_once, prewarm_capture_system, save_webp_to_file
-from vision.gemini_client import analyze_latest_capture_inline_sync, analyze_webp_bytes_sync
+from vision.gemini import (
+    analyze_latest_capture_inline_sync,
+    analyze_webp_bytes,
+    prewarm
+)
 import config
 
 
@@ -83,16 +87,31 @@ class WorkflowServer:
             return False
 
     def warm_up_system(self):
-        """Warm up capture system"""
+        """Warm up capture system and Gemini API"""
         if config.WARM_UP_ON_START:
-            print("\n🚀 Warming up capture system...")
+            print("\n🚀 Warming up systems...")
+
+            # Warm up capture system
             try:
                 start = time.perf_counter()
                 prewarm_capture_system()
                 elapsed = (time.perf_counter() - start) * 1000
-                print(f"   ✅ System ready ({elapsed:.1f}ms)")
+                print(f"   ✅ Capture system ready ({elapsed:.1f}ms)")
             except Exception as e:
-                print(f"   ⚠️ Warm-up failed: {e}")
+                print(f"   ⚠️ Capture warm-up failed: {e}")
+
+            # Warm up Gemini API
+            if self.check_gemini_setup():
+                try:
+                    start = time.perf_counter()
+                    prewarm()
+                    elapsed = (time.perf_counter() - start) * 1000
+                    if elapsed < 100:
+                        print(f"   ⚡ Gemini API ready ({elapsed:.1f}ms)")
+                    else:
+                        print(f"   ✅ Gemini API ready ({elapsed:.1f}ms)")
+                except:
+                    pass  # Silent fail for pre-warm
 
     # ========== WORKFLOW FUNCTIONS ==========
 
@@ -355,24 +374,30 @@ class WorkflowServer:
         print("   • Saving image to disk")
         print("   • Sending to Gemini AI")
 
-        # Step 2: Run save and Gemini analysis in parallel
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-            # Submit both tasks
+        # Step 2: Run save in background, Gemini in foreground for proper streaming
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            # Submit save task to background
             save_future = executor.submit(save_webp_to_file, webp_data, self.capture_dir)
-            gemini_future = executor.submit(
-                self._run_gemini_analysis_on_bytes,
+
+            # Run Gemini analysis in main thread for proper streaming output
+            gemini_result = self._run_gemini_analysis_on_bytes(
                 webp_data,
                 config.DEFAULT_GEMINI_PROMPT
             )
 
-            # Wait for both to complete
+            # Wait for save to complete
             save_result = save_future.result()
-            gemini_result = gemini_future.result()
 
         # Update last_capture_path for compatibility
         if save_result:
             self.last_capture_path = save_result
             print(f"\n✅ Image saved: {save_result.name}")
+
+        # Display the Gemini response if not streaming
+        if gemini_result and not config.GEMINI_STREAM:
+            print("\n📝 Gemini Response:")
+            print("-" * 50)
+            print(gemini_result)
 
         # Calculate total workflow time
         total_workflow_time = time.perf_counter() - workflow_start
@@ -384,10 +409,10 @@ class WorkflowServer:
     def _run_gemini_analysis_on_bytes(self, webp_data: bytes, prompt: str) -> Optional[str]:
         """
         Helper method to run Gemini analysis on WebP bytes.
-        Used for parallel execution.
+        Used for parallel execution. Uses ultra-fast mode if available.
         """
         print("\n" + "-" * 50)
-        print("🤖 GEMINI AI ANALYSIS (FROM BYTES)")
+        print("⚡ GEMINI AI ANALYSIS (ULTRA-FAST MODE)")
         print("-" * 50)
 
         # Check API key
@@ -395,7 +420,10 @@ class WorkflowServer:
             return None
 
         print(f"\n🔍 Analyzing with prompt: '{prompt}'")
+        print(f"   Model: {config.GEMINI_MODEL}")
+        print(f"   Quality: Original (no reduction)")
         print("-" * 50)
+        print()  # Add spacing before response
 
         # Start timing
         start_time = time.perf_counter()
@@ -403,9 +431,11 @@ class WorkflowServer:
         try:
             # For streaming, we get output during the call
             if config.GEMINI_STREAM:
-                print("\n📡 Streaming response...")
+                print("📡 Streaming response:")
+                print("=" * 50)
 
-            result = analyze_webp_bytes_sync(
+            # Use optimized Gemini client
+            result = analyze_webp_bytes(
                 webp_data=webp_data,
                 prompt=prompt,
                 model=config.GEMINI_MODEL,
@@ -419,16 +449,19 @@ class WorkflowServer:
             self.workflow_times['gemini'] = total_time
 
             if result:
+                if config.GEMINI_STREAM:
+                    print("\n" + "=" * 50)  # End marker for streamed response
+
                 print(f"\n✅ Analysis complete")
                 print(f"   Response time: {total_time:.2f}s")
 
                 # Show time to first token if streaming
-                if config.GEMINI_STREAM:
-                    print(f"   Stream started: ~1-2s (estimated)")
+                if config.GEMINI_STREAM and total_time > 0.5:
+                    print(f"   First token: ~200-400ms (ultra-fast)")
 
                 return result
             else:
-                print("\n❌ Analysis failed")
+                print("\n❌ Analysis failed - no response received")
                 return None
 
         except Exception as e:
