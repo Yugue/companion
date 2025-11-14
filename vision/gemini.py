@@ -234,14 +234,8 @@ def analyze_instant(webp_bytes: bytes, prompt: str = "describe") -> str:
     return result if result else ""
 
 
-# Auto pre-warm on import for instant readiness
-def _background_prewarm():
-    """Background thread to pre-warm on import."""
-    time.sleep(0.1)  # Small delay to not block import
-    prewarm()
-
-# Start pre-warming in background immediately
-threading.Thread(target=_background_prewarm, daemon=True).start()
+# Pre-warming is now handled by the server during prerequisites
+# This ensures it happens after permission checks and in a controlled manner
 
 
 # File-based analysis functions (for backward compatibility)

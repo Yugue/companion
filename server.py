@@ -32,22 +32,23 @@ class WorkflowServer:
         self.workflow_times = {}  # Store timing for workflow steps
 
     def check_prerequisites(self) -> bool:
-        """Run all prerequisite checks"""
+        """Run all prerequisite checks and pre-warm systems"""
         print("\n" + "=" * 60)
         print("🔍 RUNNING PREREQUISITES CHECK")
         print("=" * 60)
 
-        # 1. Check screen recording permission
+        # 1. Check screen recording permission (required)
         if not self.check_screen_permission():
             return False
 
-        # 2. Check Gemini API key
+        # 2. Check Gemini API key (optional but recommended)
         self.check_gemini_setup()
 
-        # 3. Warm up capture system
+        # 3. Pre-warm both systems for instant response
+        # This eliminates all initialization latency during workflows
         self.warm_up_system()
 
-        print("\n✅ Prerequisites check complete")
+        print("\n✅ Prerequisites complete - systems ready for instant use")
         return True
 
     def check_screen_permission(self) -> bool:
@@ -87,31 +88,56 @@ class WorkflowServer:
             return False
 
     def warm_up_system(self):
-        """Warm up capture system and Gemini API"""
-        if config.WARM_UP_ON_START:
-            print("\n🚀 Warming up systems...")
+        """Warm up both capture system and Gemini API for zero latency during workflows"""
+        if not config.WARM_UP_ON_START:
+            return
 
-            # Warm up capture system
+        print("\n🚀 Pre-warming systems for instant response...")
+
+        # Track overall warm-up time
+        total_start = time.perf_counter()
+        success_count = 0
+
+        # 1. Warm up capture system
+        try:
+            start = time.perf_counter()
+            prewarm_capture_system()
+            elapsed = (time.perf_counter() - start) * 1000
+
+            if elapsed < 50:
+                print(f"   ⚡ Capture system ready ({elapsed:.1f}ms)")
+            else:
+                print(f"   ✅ Capture system ready ({elapsed:.1f}ms)")
+            success_count += 1
+        except Exception as e:
+            print(f"   ⚠️ Capture warm-up failed: {e}")
+
+        # 2. Warm up Gemini API (only if API key is configured)
+        api_key = os.getenv("GEMINI_API_KEY", "")
+        if api_key and api_key != "your_gemini_api_key_here":
             try:
                 start = time.perf_counter()
-                prewarm_capture_system()
+                prewarm()
                 elapsed = (time.perf_counter() - start) * 1000
-                print(f"   ✅ Capture system ready ({elapsed:.1f}ms)")
-            except Exception as e:
-                print(f"   ⚠️ Capture warm-up failed: {e}")
 
-            # Warm up Gemini API
-            if self.check_gemini_setup():
-                try:
-                    start = time.perf_counter()
-                    prewarm()
-                    elapsed = (time.perf_counter() - start) * 1000
-                    if elapsed < 100:
-                        print(f"   ⚡ Gemini API ready ({elapsed:.1f}ms)")
-                    else:
-                        print(f"   ✅ Gemini API ready ({elapsed:.1f}ms)")
-                except:
-                    pass  # Silent fail for pre-warm
+                if elapsed < 50:
+                    print(f"   ⚡ Gemini API ready ({elapsed:.1f}ms)")
+                else:
+                    print(f"   ✅ Gemini API ready ({elapsed:.1f}ms)")
+                success_count += 1
+            except Exception as e:
+                print(f"   ⚠️ Gemini warm-up failed: {e}")
+        else:
+            print("   ℹ️  Gemini pre-warm skipped (no API key)")
+
+        # Summary
+        total_elapsed = (time.perf_counter() - total_start) * 1000
+        if success_count == 2:
+            print(f"\n   ✨ All systems pre-warmed in {total_elapsed:.1f}ms")
+        elif success_count == 1:
+            print(f"\n   ⚠️ Partial pre-warm complete in {total_elapsed:.1f}ms")
+        else:
+            print(f"\n   ❌ Pre-warming failed")
 
     # ========== WORKFLOW FUNCTIONS ==========
 
