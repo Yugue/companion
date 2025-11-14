@@ -421,7 +421,7 @@ class WorkflowServer:
 
         print(f"\n🔍 Analyzing with prompt: '{prompt}'")
         print(f"   Model: {config.GEMINI_MODEL}")
-        print(f"   Quality: Original (no reduction)")
+        print(f"   Quality: Original (full resolution)")
         print("-" * 50)
         print()  # Add spacing before response
 
@@ -434,7 +434,7 @@ class WorkflowServer:
                 print("📡 Streaming response:")
                 print("=" * 50)
 
-            # Use optimized Gemini client
+            # Use optimized Gemini client (no image reduction)
             result = analyze_webp_bytes(
                 webp_data=webp_data,
                 prompt=prompt,

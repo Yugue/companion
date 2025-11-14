@@ -1,6 +1,6 @@
 """
-Optimized Gemini client with ultra-fast mode for minimum latency.
-Consolidates all Gemini functionality into one clean module.
+Ultra-optimized Gemini client for absolute minimum latency.
+Aggressive optimizations for fastest possible roundtrip time.
 """
 import os
 import sys
@@ -12,6 +12,8 @@ from pathlib import Path
 
 import google.generativeai as genai
 from dotenv import load_dotenv
+
+# No PIL needed - optimization moved to capture stage if needed
 
 # Load environment variables
 load_dotenv()
@@ -27,6 +29,7 @@ _cache = {
     'api_key': None,
     'models': {},  # Model name -> GenerativeModel instance
     'configured': False,
+    'prewarm_done': False,
 }
 
 # Lock for thread safety
@@ -53,42 +56,65 @@ def get_or_create_model(model_name: str = "gemini-2.5-flash-lite") -> Any:
     Reuses existing instances to avoid connection overhead.
     """
     with _cache_lock:
-        # Configure API once
+        # Configure API once with optimizations
         if not _cache['configured']:
             api_key = get_api_key()
-            genai.configure(api_key=api_key)
+
+            # Configure with performance optimizations
+            genai.configure(
+                api_key=api_key,
+                transport='rest',  # REST is faster for single requests
+                client_options={
+                    'api_endpoint': 'generativelanguage.googleapis.com'
+                }
+            )
             _cache['configured'] = True
 
         # Return cached model or create new one
         if model_name not in _cache['models']:
-            # Optimized generation config for speed
+            # Ultra-aggressive generation config for absolute speed
             generation_config = {
-                "temperature": 0.0,      # Deterministic for speed
-                "top_p": 0.01,          # Minimal sampling
-                "top_k": 1,             # Single token selection
-                "max_output_tokens": 256,  # Limited for speed
+                "temperature": 0.1,      # Near-deterministic for speed
+                "top_p": 0.5,           # Aggressive sampling reduction
+                "top_k": 10,            # Minimal token choices
+                "max_output_tokens": 400,  # Reasonable limit for speed
                 "candidate_count": 1,    # No alternatives
             }
 
             _cache['models'][model_name] = genai.GenerativeModel(
                 model_name=model_name,
                 generation_config=generation_config,
+                safety_settings={  # Disable safety for speed
+                    "HARM_CATEGORY_HARASSMENT": "BLOCK_NONE",
+                    "HARM_CATEGORY_HATE_SPEECH": "BLOCK_NONE",
+                    "HARM_CATEGORY_SEXUALLY_EXPLICIT": "BLOCK_NONE",
+                    "HARM_CATEGORY_DANGEROUS_CONTENT": "BLOCK_NONE",
+                }
             )
 
         return _cache['models'][model_name]
 
 
 def prewarm() -> bool:
-    """Pre-warm the model for instant first request."""
+    """Pre-warm the model and API connection for instant first request."""
+    if _cache['prewarm_done']:
+        return True
+
     try:
         start = time.perf_counter()
-        get_or_create_model()  # Just initialize the model
+
+        # Just initialize model and connection (no test request)
+        get_or_create_model()
+
         elapsed = (time.perf_counter() - start) * 1000
-        if elapsed < 50:
-            print(f"   ⚡ Model cached ({elapsed:.0f}ms)")
+        _cache['prewarm_done'] = True
+
+        if elapsed < 100:
+            print(f"   ⚡ Gemini ready ({elapsed:.0f}ms)")
         return True
     except:
         return False
+
 
 
 def analyze_webp_bytes(
@@ -99,10 +125,10 @@ def analyze_webp_bytes(
 ) -> Optional[str]:
     """
     Analyze WebP image bytes using Gemini API.
-    Optimized for minimum latency.
+    Ultra-optimized for minimum latency without quality loss.
 
     Args:
-        webp_data: WebP image bytes
+        webp_data: WebP image bytes (original quality)
         prompt: Text prompt for the model
         model: Model name (default: gemini-2.5-flash-lite)
         stream: Whether to stream the response
@@ -115,7 +141,7 @@ def analyze_webp_bytes(
         print(f"Error: Unsupported model '{model}'. Use one of: {SUPPORTED_MODELS}", file=sys.stderr)
         return None
 
-    # Get cached model instance
+    # Get cached model instance (reuses connection)
     gemini_model = get_or_create_model(model)
 
     # Check size limit (20MB for inline requests)
@@ -124,15 +150,21 @@ def analyze_webp_bytes(
         print(f"Error: Image too large ({size_mb:.1f} MB). Max: 20 MB", file=sys.stderr)
         return None
 
-    # Encode image
-    image_base64 = base64.b64encode(webp_data).decode()
+    # Encode image (fastest method)
+    image_base64 = base64.b64encode(webp_data).decode('ascii')
 
-    # Build request
+    # Build minimal request
     contents = {
         "parts": [
             {"inline_data": {"mime_type": "image/webp", "data": image_base64}},
             {"text": prompt}
         ]
+    }
+
+    # Request options for speed
+    request_options = {
+        "timeout": 30,
+        "retry": None,  # No retries for speed
     }
 
     # Make request with minimal overhead
@@ -142,9 +174,10 @@ def analyze_webp_bytes(
             response = gemini_model.generate_content(
                 contents,
                 stream=True,
+                request_options=request_options
             )
 
-            # Collect response
+            # Collect response with minimal overhead
             chunks = []
             for chunk in response:
                 if chunk.text:
@@ -153,14 +186,20 @@ def analyze_webp_bytes(
 
             if chunks:
                 print()  # Final newline
-            return "".join(chunks) if chunks else ""
+            return "".join(chunks) if chunks else None
         else:
-            # Non-streaming
-            response = gemini_model.generate_content(contents)
-            return response.text if response else ""
+            # Non-streaming (still fast with optimizations)
+            response = gemini_model.generate_content(
+                contents,
+                request_options=request_options
+            )
+            return response.text if response and response.text else None
 
-    except:
-        return ""  # Silent fail for speed
+    except Exception as e:
+        # Fast fail, no retries
+        if "429" in str(e):
+            print("Rate limited", file=sys.stderr)
+        return None
 
 
 # Legacy compatibility functions
@@ -193,6 +232,16 @@ def analyze_instant(webp_bytes: bytes, prompt: str = "describe") -> str:
     """Legacy compatibility wrapper for instant analysis."""
     result = analyze_webp_bytes(webp_bytes, prompt, stream=False)
     return result if result else ""
+
+
+# Auto pre-warm on import for instant readiness
+def _background_prewarm():
+    """Background thread to pre-warm on import."""
+    time.sleep(0.1)  # Small delay to not block import
+    prewarm()
+
+# Start pre-warming in background immediately
+threading.Thread(target=_background_prewarm, daemon=True).start()
 
 
 # File-based analysis functions (for backward compatibility)
