@@ -19,6 +19,7 @@ from vision.gemini import (
     analyze_webp_bytes,
     prewarm
 )
+from audio import StreamingRecognizer, PYAUDIO_AVAILABLE
 import config
 
 
@@ -30,6 +31,7 @@ class WorkflowServer:
         self.last_capture_path = None
         self.capture_dir = Path(config.CAPTURE_DIR)
         self.workflow_times = {}  # Store timing for workflow steps
+        self.voice_recognizer = None  # Will be initialized if microphone available
 
     def check_prerequisites(self) -> bool:
         """Run all prerequisite checks and pre-warm systems"""
@@ -44,7 +46,10 @@ class WorkflowServer:
         # 2. Check Gemini API key (optional but recommended)
         self.check_gemini_setup()
 
-        # 3. Pre-warm both systems for instant response
+        # 3. Check microphone permission (optional for voice recognition)
+        self.check_microphone_permission()
+
+        # 4. Pre-warm both systems for instant response
         # This eliminates all initialization latency during workflows
         self.warm_up_system()
 
@@ -85,6 +90,30 @@ class WorkflowServer:
         else:
             print("   ⚠️ Gemini API key not configured")
             print("   Add GEMINI_API_KEY to .env file for AI analysis")
+            return False
+
+    def check_microphone_permission(self) -> bool:
+        """Check microphone permission and setup voice recognition"""
+        print("\n🎤 Checking microphone and voice recognition...")
+
+        # Check if pyaudio is available
+        if not PYAUDIO_AVAILABLE:
+            print("   ⚠️ PyAudio not installed (voice recognition disabled)")
+            print("   To enable: pip install pyaudio")
+            return False
+
+        # Check if whisper model exists
+        try:
+            self.voice_recognizer = StreamingRecognizer(model_size=config.WHISPER_MODEL_SIZE)
+            print(f"   ✅ Voice recognition ready (model: {config.WHISPER_MODEL_SIZE})")
+            print("   ℹ️  Microphone permission will be requested on first use")
+            return True
+        except FileNotFoundError as e:
+            print(f"   ⚠️ Whisper model not found: {e}")
+            print("   Run: audio/setup_whisper.sh to install models")
+            return False
+        except Exception as e:
+            print(f"   ⚠️ Voice recognition setup failed: {e}")
             return False
 
     def warm_up_system(self):
@@ -294,6 +323,175 @@ class WorkflowServer:
             print(f"\n❌ Error: {e}")
             return False
 
+    def workflow_voice_recognition(self, auto_mode=False) -> bool:
+        """Voice recognition workflow with real-time streaming display
+
+        Args:
+            auto_mode: If True, runs continuously until stopped
+        """
+        print("\n" + "-" * 50)
+        print("🎤 VOICE RECOGNITION WORKFLOW")
+        print("-" * 50)
+
+        # Check if voice recognizer is available
+        if not self.voice_recognizer:
+            print("\n⚠️ Voice recognition not available")
+            print("Check prerequisites or install pyaudio")
+            return False
+
+        print(f"\n🎯 Using model: {config.WHISPER_MODEL_SIZE}")
+        print(f"   Language: {config.VOICE_LANGUAGE}")
+        print(f"   Auto-stop after: {config.VAD_SILENCE_DURATION}s of silence")
+        print("\n🎤 Starting voice recognition...")
+        print("   Speak clearly into your microphone")
+        print("   (Stops automatically when you stop speaking)")
+        print("   (Press Ctrl+C to force stop)")
+        print("\n" + "=" * 50)
+        print("📝 LIVE TRANSCRIPTION:")
+        print("=" * 50)
+
+        # Track transcription results
+        transcripts = []
+        last_speech_time = time.time()
+        silence_threshold = config.VAD_SILENCE_DURATION + 1.0  # Add 1s buffer
+        max_duration = 60  # Maximum 60 seconds
+        current_line = ""
+
+        def on_transcript(text: str, is_final: bool):
+            """Callback for transcription results with smooth streaming display"""
+            nonlocal last_speech_time, current_line
+
+            if text and text.strip():  # Update last speech time if we got text
+                last_speech_time = time.time()
+
+            if is_final:
+                # Don't clear - just move to new line and show final
+                print(f"\n✅ {text}")
+                transcripts.append(text)
+                current_line = ""
+                # Stop after first sentence in non-auto mode
+                if not auto_mode:
+                    last_speech_time = 0  # Force stop
+
+                # Store timing for reporting
+                if 'voice' not in self.workflow_times:
+                    self.workflow_times['voice'] = []
+                self.workflow_times['voice'].append(time.time())
+            else:
+                # Handle streaming updates
+                if text:
+                    # Skip certain status messages
+                    if text.startswith("💭"):
+                        return  # Skip waiting messages
+                    elif text.startswith("🎤 Ready"):
+                        print(f"\n{text}")
+                        current_line = ""
+                    elif text.startswith("🔴"):
+                        print(f"\n{text}")
+                        current_line = text
+                    elif text.startswith("💬"):
+                        # This is the cumulative transcript
+                        # Extract just the text part (remove emoji)
+                        transcript_text = text[2:].strip() if len(text) > 2 else ""
+
+                        # If this is longer than current, it's building up
+                        if len(text) > len(current_line):
+                            # Just update in place with padding
+                            print(f"\r💬 {transcript_text:<70}", end="", flush=True)
+                        else:
+                            # Same or shorter - just update
+                            print(f"\r💬 {transcript_text:<70}", end="", flush=True)
+
+                        current_line = text
+                    else:
+                        # Other text - just display it
+                        display_text = f"🎤 {text}"
+                        padding = max(0, len(current_line) - len(display_text))
+                        display_with_padding = display_text + (" " * padding)
+                        print(f"\r{display_with_padding}", end="", flush=True)
+                        current_line = display_text
+
+        try:
+            # Start voice recognition
+            start_time = time.perf_counter()
+            self.voice_recognizer.start_streaming(callback=on_transcript)
+
+            if auto_mode:
+                # Run continuously in auto mode
+                print("\n📡 Running in continuous mode...")
+                while True:
+                    time.sleep(0.1)
+            else:
+                # Run with automatic stop on silence
+                print()  # New line after starting
+
+                while True:
+                    elapsed = time.perf_counter() - start_time
+                    silence_duration = time.time() - last_speech_time
+
+                    # Check for max duration
+                    if elapsed > max_duration:
+                        print(f"\n\n⏱️ Maximum duration ({max_duration}s) reached")
+                        break
+
+                    # Check if we got a transcript (stop after first one)
+                    if transcripts:
+                        print(f"\n\n✅ Speech recognized and complete")
+                        break
+
+                    # Show status every 5 seconds if no speech
+                    if int(elapsed) % 5 == 0 and silence_duration > 2:
+                        remaining = max_duration - int(elapsed)
+                        if current_line:
+                            print(f"\r{' ' * len(current_line)}", end="")
+                        status = f"⏳ Listening... ({remaining}s remaining)"
+                        print(f"\r{status}", end="", flush=True)
+                        current_line = status
+
+                    time.sleep(0.1)
+
+        except KeyboardInterrupt:
+            print("\n\n🛑 Stopped by user")
+        finally:
+            # Clear any remaining partial line
+            if current_line:
+                print(f"\r{' ' * len(current_line)}", end="")
+                print()
+
+            self.voice_recognizer.stop_streaming()
+            elapsed = time.perf_counter() - start_time
+
+            # Display summary
+            if transcripts:
+                print("\n" + "=" * 50)
+                print("📊 TRANSCRIPTION SUMMARY")
+                print("=" * 50)
+
+                # Get full transcript
+                full_transcript = " ".join(transcripts)
+
+                print(f"\n📄 Complete transcript:")
+                print("-" * 50)
+                # Word wrap for better display
+                words = full_transcript.split()
+                line = ""
+                for word in words:
+                    if len(line) + len(word) + 1 > 70:
+                        print(line)
+                        line = word
+                    else:
+                        line = line + " " + word if line else word
+                if line:
+                    print(line)
+
+                print("\n📈 Statistics:")
+                print(f"   Total time: {elapsed:.1f}s")
+                print(f"   Sentences recognized: {len(transcripts)}")
+                print(f"   Words spoken: {len(full_transcript.split())}")
+
+        # Return after finally block
+        return bool(transcripts)
+
     def mode_individual(self):
         """Run workflows individually with manual progression"""
         while True:
@@ -303,9 +501,10 @@ class WorkflowServer:
             print("\nSelect workflow:")
             print("  1. Screen Capture")
             print("  2. Gemini AI Analysis")
-            print("  3. Back to main menu")
+            print("  3. Voice Recognition" if self.voice_recognizer else "  3. Voice Recognition (unavailable)")
+            print("  4. Back to main menu")
 
-            choice = input("\nChoice [1-3]: ").strip()
+            choice = input("\nChoice [1-4]: ").strip()
 
             if choice == '1':
                 self.workflow_capture()
@@ -316,6 +515,13 @@ class WorkflowServer:
                 input("\n➡️  Press Enter to continue...")
 
             elif choice == '3':
+                if self.voice_recognizer:
+                    self.workflow_voice_recognition()
+                    input("\n➡️  Press Enter to continue...")
+                else:
+                    print("Voice recognition not available")
+
+            elif choice == '4':
                 break
             else:
                 print("Invalid choice")

@@ -52,3 +52,20 @@ WARM_UP_ON_START = True
 
 # Cache capture system resources
 USE_CAPTURE_CACHE = True
+
+# ========== VOICE RECOGNITION SETTINGS ==========
+
+# Whisper model size: "tiny" (39MB, fastest) or "base" (148MB, better accuracy)
+WHISPER_MODEL_SIZE = "tiny"  # Using tiny for minimal latency
+
+# Voice recognition language
+VOICE_LANGUAGE = "en"
+
+# Voice activity detection threshold (RMS energy)
+VAD_ENERGY_THRESHOLD = 300
+
+# Silence duration to end sentence (seconds)
+VAD_SILENCE_DURATION = 1.5  # Increased for more natural speech pauses
+
+# Minimum speech duration to process (seconds)
+MIN_SPEECH_DURATION = 0.5
