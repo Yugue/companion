@@ -23,3 +23,6 @@ wheels/
 .idea/
 
 .claude/
+
+
+.DS_Store
