@@ -352,26 +352,31 @@ class WorkflowServer:
 
         # Track transcription results
         transcripts = []
-        last_speech_time = time.time()
-        silence_threshold = config.VAD_SILENCE_DURATION + 1.0  # Add 1s buffer
+        last_transcript_time: Optional[float] = None
         max_duration = 60  # Maximum 60 seconds
+        silence_timeout = config.VAD_SILENCE_DURATION
         current_line = ""
+        live_stream_text = ""
+        stream_started = False
+
+        def mark_transcript_activity():
+            nonlocal last_transcript_time
+            last_transcript_time = time.time()
 
         def on_transcript(text: str, is_final: bool):
             """Callback for transcription results with smooth streaming display"""
-            nonlocal last_speech_time, current_line
-
-            if text and text.strip():  # Update last speech time if we got text
-                last_speech_time = time.time()
+            nonlocal current_line, live_stream_text, stream_started
 
             if is_final:
+                if text and text.strip():
+                    mark_transcript_activity()
                 # Don't clear - just move to new line and show final
-                print(f"\n✅ {text}")
+                print(f"\n{text}")
                 transcripts.append(text)
                 current_line = ""
-                # Stop after first sentence in non-auto mode
-                if not auto_mode:
-                    last_speech_time = 0  # Force stop
+                live_stream_text = ""
+                if stream_started:
+                    print(" ", end="", flush=True)
 
                 # Store timing for reporting
                 if 'voice' not in self.workflow_times:
@@ -391,18 +396,29 @@ class WorkflowServer:
                         current_line = text
                     elif text.startswith("💬"):
                         # This is the cumulative transcript
-                        # Extract just the text part (remove emoji)
                         transcript_text = text[2:].strip() if len(text) > 2 else ""
 
-                        # If this is longer than current, it's building up
-                        if len(text) > len(current_line):
-                            # Just update in place with padding
-                            print(f"\r💬 {transcript_text:<70}", end="", flush=True)
-                        else:
-                            # Same or shorter - just update
-                            print(f"\r💬 {transcript_text:<70}", end="", flush=True)
+                        if not transcript_text:
+                            return
 
-                        current_line = text
+                        mark_transcript_activity()
+
+                        # Append only the new portion so earlier words remain visible
+                        if not live_stream_text:
+                            if not stream_started:
+                                print()
+                                stream_started = True
+                            print(transcript_text, end="", flush=True)
+                        elif transcript_text.startswith(live_stream_text):
+                            new_portion = transcript_text[len(live_stream_text):]
+                            if new_portion:
+                                print(new_portion, end="", flush=True)
+                        else:
+                            # Recognizer restarted - append as new sentence
+                            print(f" {transcript_text}", end="", flush=True)
+
+                        live_stream_text = transcript_text
+                        current_line = ""
                     else:
                         # Other text - just display it
                         display_text = f"🎤 {text}"
@@ -427,26 +443,17 @@ class WorkflowServer:
 
                 while True:
                     elapsed = time.perf_counter() - start_time
-                    silence_duration = time.time() - last_speech_time
+                    inactivity = (time.time() - last_transcript_time) if last_transcript_time else 0
 
                     # Check for max duration
                     if elapsed > max_duration:
                         print(f"\n\n⏱️ Maximum duration ({max_duration}s) reached")
                         break
 
-                    # Check if we got a transcript (stop after first one)
-                    if transcripts:
-                        print(f"\n\n✅ Speech recognized and complete")
+                    # Stop after silence timeout once we've captured speech
+                    if last_transcript_time and inactivity >= silence_timeout:
+                        print(f"\n\n🛑 Stopped after {silence_timeout:.1f}s of silence")
                         break
-
-                    # Show status every 5 seconds if no speech
-                    if int(elapsed) % 5 == 0 and silence_duration > 2:
-                        remaining = max_duration - int(elapsed)
-                        if current_line:
-                            print(f"\r{' ' * len(current_line)}", end="")
-                        status = f"⏳ Listening... ({remaining}s remaining)"
-                        print(f"\r{status}", end="", flush=True)
-                        current_line = status
 
                     time.sleep(0.1)
 

@@ -65,7 +65,8 @@ VOICE_LANGUAGE = "en"
 VAD_ENERGY_THRESHOLD = 300
 
 # Silence duration to end sentence (seconds)
-VAD_SILENCE_DURATION = 1.5  # Increased for more natural speech pauses
+VAD_SILENCE_DURATION = 2.0  # Two-second pause to finalize sentences
 
 # Minimum speech duration to process (seconds)
 MIN_SPEECH_DURATION = 0.5
+

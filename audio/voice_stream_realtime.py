@@ -131,6 +131,9 @@ class RealtimeWhisperStream:
         process_counter = 0
         no_change_count = 0  # Count iterations with no change
 
+        # Determine silence thresholds based on config setting (0.5s steps)
+        silence_limit = max(1, int(max(config.VAD_SILENCE_DURATION, 0.5) / 0.5))
+
         # Initial ready message
         callback("🎤 Ready! Speak now...", False)
 
@@ -254,7 +257,7 @@ class RealtimeWhisperStream:
                                             # Check for sentence ending punctuation
                                             if any(full_sentence.rstrip().endswith(p) for p in ['.', '!', '?']):
                                                 # Natural sentence ending detected
-                                                silence_count = 10  # Force finalization
+                                                silence_count = silence_limit  # Force finalization
                                         else:
                                             no_change_count += 1
 
@@ -274,10 +277,10 @@ class RealtimeWhisperStream:
                             if full_sentence and any(full_sentence.rstrip().endswith(p) for p in ['.', '!', '?']):
                                 should_finalize = True
                             # Or if no changes for a while (finished speaking)
-                            elif no_change_count >= 4 and full_sentence:  # About 2 seconds
+                            elif no_change_count >= silence_limit and full_sentence:
                                 should_finalize = True
                             # Or standard silence threshold
-                            elif silence_count >= 4 and full_sentence:  # 2 seconds (0.5s per iteration)
+                            elif silence_count >= silence_limit and full_sentence:
                                 should_finalize = True
 
                             if should_finalize:
