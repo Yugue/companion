@@ -56,17 +56,31 @@ USE_CAPTURE_CACHE = True
 # ========== VOICE RECOGNITION SETTINGS ==========
 
 # Whisper model size: "tiny" (39MB, fastest) or "base" (148MB, better accuracy)
-WHISPER_MODEL_SIZE = "tiny"  # Using tiny for minimal latency
+WHISPER_MODEL_SIZE = "base"  # Base yields noticeably better accuracy
+WHISPER_BEAM_SIZE = 5        # Wider beam search for higher quality
+WHISPER_BEST_OF = 5          # Number of candidates evaluated per decode step
+WHISPER_TEMPERATURE = 0.2    # Lower temp keeps transcripts deterministic
+WHISPER_ENABLE_CONTEXT = True  # Condition on previous text to keep continuity
+WHISPER_INITIAL_PROMPT = ""    # Optional domain-specific priming prompt
 
 # Voice recognition language
 VOICE_LANGUAGE = "en"
 
 # Voice activity detection threshold (RMS energy)
-VAD_ENERGY_THRESHOLD = 300
+VAD_ENERGY_THRESHOLD = 80  # Lower threshold for more sensitive detection
 
 # Silence duration to end sentence (seconds)
 VAD_SILENCE_DURATION = 2.0  # Two-second pause to finalize sentences
 
 # Minimum speech duration to process (seconds)
 MIN_SPEECH_DURATION = 0.5
+
+# Streaming chunk controls for better context and overlap
+VOICE_CHUNK_DURATION = 0.8   # Seconds of audio to accumulate before decoding
+VOICE_CHUNK_OVERLAP = 0.3    # Portion of the previous chunk to retain (seconds)
+
+# Lightweight audio enhancement
+VOICE_PREEMPHASIS = 0.97     # Pre-emphasis factor (0 disables)
+VOICE_TARGET_RMS = 0.2       # Target RMS after normalization (0..1)
+VOICE_NOISE_FLOOR = 120.0    # Baseline noise gate threshold
 

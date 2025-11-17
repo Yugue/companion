@@ -10,6 +10,7 @@ import sys
 import io
 import os
 import contextlib
+import inspect
 from pathlib import Path
 from typing import Optional, Callable
 import numpy as np
@@ -46,20 +47,32 @@ class RealtimeWhisperStream:
 
         self.model_size = model_size
 
-        # Initialize whisper model (suppress all output)
-        print(f"Loading {model_size} model...")
-
-        # Suppress model loading output
-        with contextlib.redirect_stdout(io.StringIO()), \
-             contextlib.redirect_stderr(io.StringIO()):
-            self.model = Model(model_size, n_threads=4)
-
-        print(f"✅ Model loaded (Metal acceleration auto-enabled on macOS)")
-
-        # Audio parameters
+        # Quality-focused tuning knobs
         self.sample_rate = 16000
         self.channels = 1
         self.format = pyaudio.paInt16 if PYAUDIO_AVAILABLE else None
+        self.thread_count = max(4, os.cpu_count() or 4)
+        self.chunk_duration = getattr(config, "VOICE_CHUNK_DURATION", 0.8)
+        self.chunk_overlap = getattr(config, "VOICE_CHUNK_OVERLAP", 0.3)
+        self.chunk_samples = max(1, int(self.sample_rate * self.chunk_duration))
+        self.chunk_keep_samples = max(
+            1, int(self.sample_rate * max(0.1, min(self.chunk_overlap, self.chunk_duration)))
+        )
+        self.pre_emphasis = getattr(config, "VOICE_PREEMPHASIS", 0.97)
+        self.target_rms = getattr(config, "VOICE_TARGET_RMS", 0.2)
+        self.noise_floor = getattr(config, "VOICE_NOISE_FLOOR", 120.0)
+        self.noise_estimate = self.noise_floor
+        self.vad_threshold = getattr(config, "VAD_ENERGY_THRESHOLD", 300)
+        self.transcribe_params = set()
+        self.whisper_options = {}
+
+        # Initialize whisper model (suppress native stdout/stderr spam)
+        print(f"Loading {model_size} model...")
+        self.model = self._load_model_silently()
+        self.transcribe_params = self._get_transcribe_params()
+        self.whisper_options = self._build_whisper_options()
+
+        print(f"✅ Model loaded (Metal acceleration auto-enabled on macOS)")
 
         # State
         self.is_running = False
@@ -69,6 +82,68 @@ class RealtimeWhisperStream:
 
         # Transcription tracking
         self.full_transcript = []
+
+    def _get_transcribe_params(self):
+        """Discover supported kwargs for Model.transcribe"""
+        try:
+            signature = inspect.signature(self.model.transcribe)
+        except (ValueError, AttributeError):
+            return set()
+
+        params = set()
+        for name, param in signature.parameters.items():
+            if name == 'self':
+                continue
+            params.add(name)
+        return params
+
+    def _load_model_silently(self):
+        """Load whisper model while suppressing C-level stdout/stderr noise"""
+        try:
+            old_stdout = os.dup(1)
+            old_stderr = os.dup(2)
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, 1)
+            os.dup2(devnull, 2)
+
+            try:
+                model = Model(self.model_size, n_threads=self.thread_count)
+            finally:
+                os.dup2(old_stdout, 1)
+                os.dup2(old_stderr, 2)
+                os.close(devnull)
+                os.close(old_stdout)
+                os.close(old_stderr)
+
+            return model
+        except Exception:
+            # If something goes wrong, fall back to noisy load for diagnostics
+            return Model(self.model_size, n_threads=self.thread_count)
+
+    def _build_whisper_options(self):
+        """Prepare whisper decode parameters tuned for quality"""
+        requested = {
+            "language": config.VOICE_LANGUAGE,
+            "translate": False,
+            "temperature": getattr(config, "WHISPER_TEMPERATURE", 0.2),
+            "beam_size": getattr(config, "WHISPER_BEAM_SIZE", 5),
+            "best_of": getattr(config, "WHISPER_BEST_OF", 5),
+            "no_speech_thold": 0.2,
+            "compression_ratio_thold": 2.4,
+            "logprob_thold": -1.0,
+            "condition_on_previous_text": getattr(config, "WHISPER_ENABLE_CONTEXT", True),
+        }
+
+        initial_prompt = getattr(config, "WHISPER_INITIAL_PROMPT", "").strip()
+        if initial_prompt:
+            requested["initial_prompt"] = initial_prompt
+
+        options = {}
+        for key, value in requested.items():
+            if key in self.transcribe_params:
+                options[key] = value
+
+        return options
 
     def start_streaming(self, callback: Callable[[str, bool], None]):
         """Start real-time streaming"""
@@ -121,6 +196,70 @@ class RealtimeWhisperStream:
             self.audio_queue.put(in_data)
         return (in_data, pyaudio.paContinue)
 
+    def _update_noise_profile(self, volume: float, is_speaking: bool):
+        """Track background noise when idle to improve gating"""
+        if is_speaking:
+            return
+        self.noise_estimate = 0.9 * self.noise_estimate + 0.1 * max(volume, self.noise_floor)
+
+    def _enhance_audio(self, audio_array: np.ndarray) -> np.ndarray:
+        """Apply light denoising, pre-emphasis, and RMS normalization"""
+        if not len(audio_array):
+            return np.array([], dtype=np.float32)
+
+        # Convert to normalized float (-1..1)
+        audio = audio_array.astype(np.float32) / 32768.0
+        audio -= np.mean(audio)
+
+        # Noise gate using normalized threshold
+        threshold = max(self.noise_floor, self.noise_estimate * 0.6) / 32768.0
+        if threshold > 0:
+            low_mask = np.abs(audio) < threshold
+            audio[low_mask] = 0.0
+
+        if self.pre_emphasis:
+            audio = np.append(audio[0], audio[1:] - self.pre_emphasis * audio[:-1])
+
+        rms = np.sqrt(np.mean(audio ** 2)) + 1e-6
+        target_rms = np.clip(self.target_rms, 0.05, 0.5)
+        audio *= (target_rms / rms)
+
+        return np.clip(audio, -1.0, 1.0).astype(np.float32)
+
+    def _transcribe_audio(self, audio_buffer: np.ndarray):
+        """Run whisper decode with stdout suppressed"""
+        if not len(audio_buffer):
+            return [], False
+
+        audio_float = np.asarray(audio_buffer, dtype=np.float32)
+
+        try:
+            old_stdout = os.dup(1)
+            old_stderr = os.dup(2)
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, 1)
+            os.dup2(devnull, 2)
+
+            try:
+                segments = self.model.transcribe(audio_float, **self.whisper_options)
+            finally:
+                os.dup2(old_stdout, 1)
+                os.dup2(old_stderr, 2)
+                os.close(devnull)
+                os.close(old_stdout)
+                os.close(old_stderr)
+
+        except Exception:
+            return [], False
+
+        texts = []
+        for segment in segments:
+            text = segment.text.strip()
+            if text and not text.startswith('['):
+                texts.append(text)
+
+        return texts, bool(texts)
+
     def _process_audio_stream(self, callback: Callable[[str, bool], None]):
         """Process audio stream with intelligent detection"""
         accumulated_audio = []
@@ -131,8 +270,9 @@ class RealtimeWhisperStream:
         process_counter = 0
         no_change_count = 0  # Count iterations with no change
 
-        # Determine silence thresholds based on config setting (0.5s steps)
-        silence_limit = max(1, int(max(config.VAD_SILENCE_DURATION, 0.5) / 0.5))
+        # Determine silence thresholds based on configured chunk window
+        chunk_step = max(self.chunk_duration, 0.25)
+        silence_limit = max(1, int(max(config.VAD_SILENCE_DURATION, chunk_step) / chunk_step))
 
         # Initial ready message
         callback("🎤 Ready! Speak now...", False)
@@ -141,7 +281,7 @@ class RealtimeWhisperStream:
             try:
                 # Collect multiple chunks
                 temp_chunks = []
-                deadline = time.time() + 0.5  # Collect for 500ms
+                deadline = time.time() + self.chunk_duration
 
                 while time.time() < deadline:
                     try:
@@ -159,16 +299,17 @@ class RealtimeWhisperStream:
                     volume = np.abs(audio_array).mean()
                     max_volume = np.abs(audio_array).max()
 
-                    # Aggressive boost for low-volume mics
-                    if volume < 100:
-                        boost_factor = min(20.0, 1000.0 / max(volume, 1))
-                        audio_array = np.clip(audio_array * boost_factor, -32768, 32767).astype(np.int16)
-                        boosted_volume = np.abs(audio_array).mean()
-                    else:
-                        boosted_volume = volume
+                    # Learn background noise profile when idle
+                    self._update_noise_profile(volume, is_speaking)
 
-                    # Voice activity detection with very low threshold
-                    if boosted_volume > 50 or max_volume > 100:
+                    # Enhance audio before feeding whisper
+                    enhanced_audio = self._enhance_audio(audio_array)
+
+                    # Adaptive VAD threshold (baseline or 20% above noise)
+                    dynamic_threshold = max(self.vad_threshold, self.noise_estimate * 1.2)
+
+                    # Voice activity detection using adaptive threshold
+                    if volume > dynamic_threshold or max_volume > dynamic_threshold * 1.5:
                         if not is_speaking:
                             is_speaking = True
                             callback("🔴 Listening...", False)
@@ -177,93 +318,48 @@ class RealtimeWhisperStream:
                             # print(f"\n[DEBUG] Voice detected! Volume: {volume:.1f}, Boosted: {boosted_volume:.1f}, Max: {max_volume}")
 
                         silence_count = 0
-                        accumulated_audio.append(audio_array)
+                        accumulated_audio.append(enhanced_audio)
 
-                        # Process every 0.5 seconds for faster response
+                        # Process once we have enough context for quality decode
                         total_samples = sum(len(a) for a in accumulated_audio)
-                        # Debug: show accumulation
-                        # print(f"\n[DEBUG] Accumulated samples: {total_samples}, Need: {self.sample_rate * 0.5}")
 
-                        if total_samples >= self.sample_rate * 0.5:  # 0.5 seconds
-                            # Combine all accumulated audio
+                        if total_samples >= self.chunk_samples:
                             full_audio = np.concatenate(accumulated_audio)
-                            # print(f"[DEBUG] Processing {len(full_audio)} samples")
 
-                            # Keep last 0.5 seconds for continuity
-                            keep_samples = int(self.sample_rate * 0.5)
-                            accumulated_audio = [full_audio[-keep_samples:]] if len(full_audio) > keep_samples else accumulated_audio[-1:]
+                            keep_samples = self.chunk_keep_samples
+                            if len(full_audio) > keep_samples:
+                                accumulated_audio = [full_audio[-keep_samples:]]
+                            else:
+                                accumulated_audio = accumulated_audio[-1:]
 
-                            # Convert to float for whisper
-                            audio_float = full_audio.astype(np.float32) / 32768.0
+                            texts, success = self._transcribe_audio(full_audio)
 
-                            # Transcribe (suppress progress output)
-                            try:
-                                # Save current file descriptors
-                                old_stdout = os.dup(1)
-                                old_stderr = os.dup(2)
+                            if success and texts:
+                                new_segment = ' '.join(texts)
 
-                                # Open devnull
-                                devnull = os.open(os.devnull, os.O_WRONLY)
-
-                                # Redirect stdout and stderr to devnull
-                                os.dup2(devnull, 1)
-                                os.dup2(devnull, 2)
-
-                                try:
-                                    segments = self.model.transcribe(audio_float, language='en')
-                                finally:
-                                    # Restore original stdout and stderr
-                                    os.dup2(old_stdout, 1)
-                                    os.dup2(old_stderr, 2)
-                                    os.close(devnull)
-                                    os.close(old_stdout)
-                                    os.close(old_stderr)
-
-                                # Extract text
-                                texts = []
-                                for segment in segments:
-                                    text = segment.text.strip()
-                                    if text and not text.startswith('['):
-                                        texts.append(text)
-
-                                if texts:
-                                    new_segment = ' '.join(texts)
-
-                                    # Simple approach: if we have new text, update
-                                    if new_segment:
-                                        # Check if this is completely new or an extension
-                                        if new_segment != last_segment:
-                                            # Update the full sentence
-                                            if not full_sentence:
-                                                # First segment
-                                                full_sentence = new_segment
-                                            elif new_segment.startswith(full_sentence):
-                                                # New segment contains the old one, just replace
-                                                full_sentence = new_segment
-                                            elif full_sentence in new_segment:
-                                                # Similar case
-                                                full_sentence = new_segment
-                                            else:
-                                                # Might be continuation or new sentence
-                                                # Simple heuristic: if very different, replace
-                                                full_sentence = new_segment
-
-                                            last_segment = new_segment
-                                            no_change_count = 0
-
-                                            # Display accumulated sentence
-                                            callback(f"💬 {full_sentence}", False)
-
-                                            # Check for sentence ending punctuation
-                                            if any(full_sentence.rstrip().endswith(p) for p in ['.', '!', '?']):
-                                                # Natural sentence ending detected
-                                                silence_count = silence_limit  # Force finalization
+                                if new_segment:
+                                    if new_segment != last_segment:
+                                        if not full_sentence:
+                                            full_sentence = new_segment
+                                        elif new_segment.startswith(full_sentence):
+                                            full_sentence = new_segment
+                                        elif full_sentence in new_segment:
+                                            full_sentence = new_segment
                                         else:
-                                            no_change_count += 1
+                                            full_sentence = new_segment
 
-                            except Exception as e:
-                                # Silently continue
-                                pass
+                                        last_segment = new_segment
+                                        no_change_count = 0
+
+                                        # Display accumulated sentence
+                                        callback(f"💬 {full_sentence}", False)
+
+                                        if any(full_sentence.rstrip().endswith(p) for p in ['.', '!', '?']):
+                                            silence_count = silence_limit
+                                    else:
+                                        no_change_count += 1
+                            else:
+                                no_change_count += 1
 
                     else:
                         # Silence detected
