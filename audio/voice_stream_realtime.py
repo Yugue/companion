@@ -65,6 +65,7 @@ class RealtimeWhisperStream:
         self.vad_threshold = getattr(config, "VAD_ENERGY_THRESHOLD", 300)
         self.transcribe_params = set()
         self.whisper_options = {}
+        self.context_sentences = []
 
         # Initialize whisper model (suppress native stdout/stderr spam)
         print(f"Loading {model_size} model...")
@@ -145,6 +146,33 @@ class RealtimeWhisperStream:
 
         return options
 
+    def _update_context(self, sentence: str):
+        """Keep a short rolling context used as the next initial prompt"""
+        if not sentence:
+            return
+
+        max_sentences = max(0, getattr(config, "WHISPER_CONTEXT_SENTENCES", 0))
+        if max_sentences <= 0:
+            self.context_sentences = []
+            return
+
+        self.context_sentences.append(sentence.strip())
+        if len(self.context_sentences) > max_sentences:
+            self.context_sentences = self.context_sentences[-max_sentences:]
+
+    def _build_context_prompt(self) -> str:
+        """Create lightweight context prompt from recent sentences"""
+        if not self.context_sentences:
+            base_prompt = getattr(config, "WHISPER_INITIAL_PROMPT", "").strip()
+            return base_prompt
+
+        prompt = " ".join(self.context_sentences).strip()
+        base_prompt = getattr(config, "WHISPER_INITIAL_PROMPT", "").strip()
+        if base_prompt:
+            prompt = f"{base_prompt.strip()} {prompt}".strip()
+
+        return prompt
+
     def start_streaming(self, callback: Callable[[str, bool], None]):
         """Start real-time streaming"""
         if not PYAUDIO_AVAILABLE:
@@ -155,6 +183,7 @@ class RealtimeWhisperStream:
 
         self.is_running = True
         self.full_transcript = []
+        self.context_sentences = []
 
         # Initialize PyAudio
         self.pyaudio_instance = pyaudio.PyAudio()
@@ -226,12 +255,16 @@ class RealtimeWhisperStream:
 
         return np.clip(audio, -1.0, 1.0).astype(np.float32)
 
-    def _transcribe_audio(self, audio_buffer: np.ndarray):
+    def _transcribe_audio(self, audio_buffer: np.ndarray, context_prompt: str = ""):
         """Run whisper decode with stdout suppressed"""
         if not len(audio_buffer):
             return [], False
 
         audio_float = np.asarray(audio_buffer, dtype=np.float32)
+        options = dict(self.whisper_options)
+
+        if context_prompt and 'initial_prompt' in self.transcribe_params:
+            options['initial_prompt'] = context_prompt
 
         try:
             old_stdout = os.dup(1)
@@ -241,7 +274,7 @@ class RealtimeWhisperStream:
             os.dup2(devnull, 2)
 
             try:
-                segments = self.model.transcribe(audio_float, **self.whisper_options)
+                segments = self.model.transcribe(audio_float, **options)
             finally:
                 os.dup2(old_stdout, 1)
                 os.dup2(old_stderr, 2)
@@ -332,7 +365,8 @@ class RealtimeWhisperStream:
                             else:
                                 accumulated_audio = accumulated_audio[-1:]
 
-                            texts, success = self._transcribe_audio(full_audio)
+                            context_prompt = self._build_context_prompt()
+                            texts, success = self._transcribe_audio(full_audio, context_prompt)
 
                             if success and texts:
                                 new_segment = ' '.join(texts)
@@ -383,6 +417,7 @@ class RealtimeWhisperStream:
                                 # Finalize
                                 if full_sentence:
                                     self.full_transcript.append(full_sentence)
+                                    self._update_context(full_sentence)
                                     callback(full_sentence, True)
 
                                 is_speaking = False
