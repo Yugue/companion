@@ -359,6 +359,7 @@ class WorkflowServer:
         live_stream_text = ""
         stream_started = False
         listening_announced = False
+        stream_display_text = ""
 
         def mark_transcript_activity():
             nonlocal last_transcript_time
@@ -366,7 +367,7 @@ class WorkflowServer:
 
         def on_transcript(text: str, is_final: bool):
             """Callback for transcription results with smooth streaming display"""
-            nonlocal current_line, live_stream_text, stream_started, listening_announced
+            nonlocal current_line, live_stream_text, stream_started, listening_announced, stream_display_text
 
             if is_final:
                 if text and text.strip():
@@ -376,6 +377,7 @@ class WorkflowServer:
                 transcripts.append(text)
                 current_line = ""
                 live_stream_text = ""
+                stream_display_text = ""
                 if stream_started:
                     print(" ", end="", flush=True)
 
@@ -406,20 +408,14 @@ class WorkflowServer:
 
                         mark_transcript_activity()
 
-                        # Append only the new portion so earlier words remain visible
-                        if not live_stream_text:
-                            if not stream_started:
-                                print()
-                                stream_started = True
-                            print(transcript_text, end="", flush=True)
-                        elif transcript_text.startswith(live_stream_text):
-                            new_portion = transcript_text[len(live_stream_text):]
-                            if new_portion:
-                                print(new_portion, end="", flush=True)
-                        else:
-                            # Recognizer restarted - append as new sentence
-                            print(f" {transcript_text}", end="", flush=True)
+                        if not stream_started:
+                            print()
+                            stream_started = True
 
+                        padding = " " * max(0, len(stream_display_text) - len(transcript_text))
+                        print(f"\r{transcript_text}{padding}", end="", flush=True)
+
+                        stream_display_text = transcript_text
                         live_stream_text = transcript_text
                         current_line = ""
                     else:

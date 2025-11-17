@@ -296,10 +296,11 @@ class RealtimeWhisperStream:
     def _process_audio_stream(self, callback: Callable[[str, bool], None]):
         """Process audio stream with intelligent detection"""
         accumulated_audio = []
+        sentence_audio_buffer = []
         silence_count = 0
         is_speaking = False
-        full_sentence = ""  # Accumulate full sentence
-        last_segment = ""   # Track last segment to detect changes
+        full_sentence = ""
+        last_segment = ""
         process_counter = 0
         no_change_count = 0  # Count iterations with no change
 
@@ -347,17 +348,20 @@ class RealtimeWhisperStream:
                             is_speaking = True
                             callback("🔴 Listening...", False)
                             accumulated_audio = []
+                            sentence_audio_buffer = []
                             # Debug: show volume
                             # print(f"\n[DEBUG] Voice detected! Volume: {volume:.1f}, Boosted: {boosted_volume:.1f}, Max: {max_volume}")
 
                         silence_count = 0
                         accumulated_audio.append(enhanced_audio)
+                        sentence_audio_buffer.append(enhanced_audio)
 
                         # Process once we have enough context for quality decode
                         total_samples = sum(len(a) for a in accumulated_audio)
 
                         if total_samples >= self.chunk_samples:
                             full_audio = np.concatenate(accumulated_audio)
+                            sentence_audio = np.concatenate(sentence_audio_buffer) if sentence_audio_buffer else full_audio
 
                             keep_samples = self.chunk_keep_samples
                             if len(full_audio) > keep_samples:
@@ -366,22 +370,14 @@ class RealtimeWhisperStream:
                                 accumulated_audio = accumulated_audio[-1:]
 
                             context_prompt = self._build_context_prompt()
-                            texts, success = self._transcribe_audio(full_audio, context_prompt)
+                            texts, success = self._transcribe_audio(sentence_audio, context_prompt)
 
                             if success and texts:
                                 new_segment = ' '.join(texts)
 
                                 if new_segment:
                                     if new_segment != last_segment:
-                                        if not full_sentence:
-                                            full_sentence = new_segment
-                                        elif new_segment.startswith(full_sentence):
-                                            full_sentence = new_segment
-                                        elif full_sentence in new_segment:
-                                            full_sentence = new_segment
-                                        else:
-                                            full_sentence = new_segment
-
+                                        full_sentence = new_segment
                                         last_segment = new_segment
                                         no_change_count = 0
 
@@ -414,14 +410,24 @@ class RealtimeWhisperStream:
                                 should_finalize = True
 
                             if should_finalize:
-                                # Finalize
                                 if full_sentence:
-                                    self.full_transcript.append(full_sentence)
-                                    self._update_context(full_sentence)
-                                    callback(full_sentence, True)
+                                    final_sentence = full_sentence
+                                    if sentence_audio_buffer:
+                                        final_audio = np.concatenate(sentence_audio_buffer)
+                                        context_prompt = self._build_context_prompt()
+                                        texts, success = self._transcribe_audio(final_audio, context_prompt)
+                                        if success and texts:
+                                            refined = ' '.join(texts).strip()
+                                            if refined:
+                                                final_sentence = refined
+
+                                    self.full_transcript.append(final_sentence)
+                                    self._update_context(final_sentence)
+                                    callback(final_sentence, True)
 
                                 is_speaking = False
                                 accumulated_audio = []
+                                sentence_audio_buffer = []
                                 full_sentence = ""
                                 last_segment = ""
                                 silence_count = 0
