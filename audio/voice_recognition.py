@@ -49,6 +49,10 @@ class StreamingRecognizer:
         """Get the complete transcript of all recognized sentences"""
         return self.recognizer.get_full_transcript()
 
+    def get_sentences(self):
+        """Return list of finalized sentence segments"""
+        return self.recognizer.get_sentences()
+
 
 # Export for module
 __all__ = ['StreamingRecognizer', 'PYAUDIO_AVAILABLE']

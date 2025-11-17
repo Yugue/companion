@@ -358,6 +358,7 @@ class WorkflowServer:
         current_line = ""
         live_stream_text = ""
         stream_started = False
+        listening_announced = False
 
         def mark_transcript_activity():
             nonlocal last_transcript_time
@@ -365,7 +366,7 @@ class WorkflowServer:
 
         def on_transcript(text: str, is_final: bool):
             """Callback for transcription results with smooth streaming display"""
-            nonlocal current_line, live_stream_text, stream_started
+            nonlocal current_line, live_stream_text, stream_started, listening_announced
 
             if is_final:
                 if text and text.strip():
@@ -392,7 +393,9 @@ class WorkflowServer:
                         print(f"\n{text}")
                         current_line = ""
                     elif text.startswith("🔴"):
-                        print(f"\n{text}")
+                        if not listening_announced:
+                            print(f"\n{text}")
+                            listening_announced = True
                         current_line = text
                     elif text.startswith("💬"):
                         # This is the cumulative transcript
@@ -468,14 +471,33 @@ class WorkflowServer:
             self.voice_recognizer.stop_streaming()
             elapsed = time.perf_counter() - start_time
 
+            # Gather summary data
+            sentence_list = []
+            if hasattr(self.voice_recognizer, "get_sentences"):
+                try:
+                    sentence_list = [
+                        s.strip() for s in self.voice_recognizer.get_sentences() if s.strip()
+                    ]
+                except Exception:
+                    sentence_list = []
+
+            if not sentence_list:
+                sentence_list = [t.strip() for t in transcripts if t.strip()]
+
+            full_transcript = ""
+            try:
+                full_transcript = self.voice_recognizer.get_full_transcript().strip()
+            except Exception:
+                full_transcript = ""
+
+            if not full_transcript and sentence_list:
+                full_transcript = " ".join(sentence_list).strip()
+
             # Display summary
-            if transcripts:
+            if full_transcript:
                 print("\n" + "=" * 50)
                 print("📊 TRANSCRIPTION SUMMARY")
                 print("=" * 50)
-
-                # Get full transcript
-                full_transcript = " ".join(transcripts)
 
                 print(f"\n📄 Complete transcript:")
                 print("-" * 50)
@@ -493,11 +515,11 @@ class WorkflowServer:
 
                 print("\n📈 Statistics:")
                 print(f"   Total time: {elapsed:.1f}s")
-                print(f"   Sentences recognized: {len(transcripts)}")
+                print(f"   Sentences recognized: {len(sentence_list)}")
                 print(f"   Words spoken: {len(full_transcript.split())}")
 
         # Return after finally block
-        return bool(transcripts)
+        return bool(full_transcript)
 
     def mode_individual(self):
         """Run workflows individually with manual progression"""

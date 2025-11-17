@@ -450,3 +450,7 @@ class RealTimeRecognizer:
     def get_full_transcript(self) -> str:
         """Get complete transcript"""
         return ' '.join(self.transcript_buffer)
+
+    def get_sentences(self):
+        """Get list of finalized sentence segments"""
+        return list(self.transcript_buffer)
