@@ -18,6 +18,26 @@ import numpy as np
 # Suppress all whisper.cpp output
 os.environ['WHISPER_CPP_LOG_LEVEL'] = 'OFF'
 
+
+@contextlib.contextmanager
+def suppress_native_logs():
+    """Temporarily redirect stdout/stderr to silence native library noise."""
+    try:
+        old_stdout = os.dup(1)
+        old_stderr = os.dup(2)
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, 1)
+        os.dup2(devnull, 2)
+        yield
+    finally:
+        try:
+            os.dup2(old_stdout, 1)
+            os.dup2(old_stderr, 2)
+        finally:
+            os.close(devnull)
+            os.close(old_stdout)
+            os.close(old_stderr)
+
 # Add parent directory to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import config
@@ -101,22 +121,8 @@ class RealtimeWhisperStream:
     def _load_model_silently(self):
         """Load whisper model while suppressing C-level stdout/stderr noise"""
         try:
-            old_stdout = os.dup(1)
-            old_stderr = os.dup(2)
-            devnull = os.open(os.devnull, os.O_WRONLY)
-            os.dup2(devnull, 1)
-            os.dup2(devnull, 2)
-
-            try:
-                model = Model(self.model_size, n_threads=self.thread_count)
-            finally:
-                os.dup2(old_stdout, 1)
-                os.dup2(old_stderr, 2)
-                os.close(devnull)
-                os.close(old_stdout)
-                os.close(old_stderr)
-
-            return model
+            with suppress_native_logs():
+                return Model(self.model_size, n_threads=self.thread_count)
         except Exception:
             # If something goes wrong, fall back to noisy load for diagnostics
             return Model(self.model_size, n_threads=self.thread_count)
@@ -267,21 +273,8 @@ class RealtimeWhisperStream:
             options['initial_prompt'] = context_prompt
 
         try:
-            old_stdout = os.dup(1)
-            old_stderr = os.dup(2)
-            devnull = os.open(os.devnull, os.O_WRONLY)
-            os.dup2(devnull, 1)
-            os.dup2(devnull, 2)
-
-            try:
+            with suppress_native_logs():
                 segments = self.model.transcribe(audio_float, **options)
-            finally:
-                os.dup2(old_stdout, 1)
-                os.dup2(old_stderr, 2)
-                os.close(devnull)
-                os.close(old_stdout)
-                os.close(old_stderr)
-
         except Exception:
             return [], False
 
@@ -457,6 +450,14 @@ class RealtimeWhisperStream:
 
         print("✅ Streaming stopped")
 
+    def shutdown(self):
+        """Release native resources quietly."""
+        with suppress_native_logs():
+            model = getattr(self, "model", None)
+            self.model = None
+            if model is not None:
+                del model
+
     def get_full_transcript(self) -> str:
         """Get complete transcript"""
         return ' '.join(self.full_transcript)
@@ -495,3 +496,7 @@ class RealTimeRecognizer:
     def get_sentences(self):
         """Get list of finalized sentence segments"""
         return list(self.transcript_buffer)
+
+    def shutdown(self):
+        """Release underlying resources."""
+        self.stream.shutdown()

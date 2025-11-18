@@ -53,6 +53,11 @@ class StreamingRecognizer:
         """Return list of finalized sentence segments"""
         return self.recognizer.get_sentences()
 
+    def shutdown(self):
+        """Release native resources."""
+        if hasattr(self.recognizer, "shutdown"):
+            self.recognizer.shutdown()
+
 
 # Export for module
 __all__ = ['StreamingRecognizer', 'PYAUDIO_AVAILABLE']

@@ -49,7 +49,7 @@ class StreamingRecognizerIntegrationTests(unittest.TestCase):
                 return ["Hello world"]
 
         events = []
-        with mock.patch('audio.voice_recognition.RealTimeRecognizer', FakeRealTimeRecognizer):
+        with mock.patch('voice_recognition.voice_recognition.RealTimeRecognizer', FakeRealTimeRecognizer):
             recognizer = StreamingRecognizer(model_size="base")
             recognizer.start_streaming(lambda text, final: events.append((text, final)))
             recognizer.stop_streaming()

@@ -6,6 +6,7 @@ Provides individual and automatic workflow execution for screen capture and AI a
 import sys
 import time
 import os
+import subprocess
 from pathlib import Path
 from typing import Optional, Tuple
 import concurrent.futures
@@ -20,6 +21,7 @@ from vision.gemini import (
     prewarm
 )
 from voice_recognition import StreamingRecognizer, PYAUDIO_AVAILABLE
+from voice_over import VoiceOverEngine
 import config
 
 
@@ -32,6 +34,7 @@ class WorkflowServer:
         self.capture_dir = Path(config.CAPTURE_DIR)
         self.workflow_times = {}  # Store timing for workflow steps
         self.voice_recognizer = None  # Will be initialized if microphone available
+        self.voice_over_engine = None
 
     def check_prerequisites(self) -> bool:
         """Run all prerequisite checks and pre-warm systems"""
@@ -49,7 +52,13 @@ class WorkflowServer:
         # 3. Check microphone permission (optional for voice recognition)
         self.check_microphone_permission()
 
-        # 4. Pre-warm both systems for instant response
+        # 4. Check speaker permission / output availability (optional for voice-over)
+        self.check_audio_output_available()
+
+        # 5. Warm up voice-over for instant playback
+        self.warm_up_voice_over()
+
+        # 6. Pre-warm both systems for instant response
         # This eliminates all initialization latency during workflows
         self.warm_up_system()
 
@@ -114,6 +123,39 @@ class WorkflowServer:
             return False
         except Exception as e:
             print(f"   ⚠️ Voice recognition setup failed: {e}")
+            return False
+
+    def check_audio_output_available(self) -> bool:
+        """Check if system audio output is available (for voice-over)."""
+        print("\n🔊 Checking audio output availability...")
+        try:
+            result = subprocess.run(
+                ["osascript", "-e", "output muted of (get volume settings)"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=True,
+            )
+            muted = result.stdout.strip().lower() == "true"
+
+            volume_result = subprocess.run(
+                ["osascript", "-e", "output volume of (get volume settings)"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=True,
+            )
+            volume = int(volume_result.stdout.strip() or "0")
+
+            if muted or volume == 0:
+                print("   ⚠️ Output muted or volume set to zero.")
+                print("   Voice-over will still run but audio may be inaudible.")
+            else:
+                print("   ✅ Audio output ready")
+
+            return True
+        except Exception as exc:
+            print(f"   ⚠️ Unable to verify audio output: {exc}")
             return False
 
     def warm_up_system(self):
@@ -517,6 +559,72 @@ class WorkflowServer:
         # Return after finally block
         return bool(full_transcript)
 
+    def _get_voice_over_engine(self) -> Optional[VoiceOverEngine]:
+        """Lazily instantiate the voice-over engine."""
+        if self.voice_over_engine:
+            return self.voice_over_engine
+
+        try:
+            self.voice_over_engine = VoiceOverEngine(
+                voice=config.VOICE_OVER_VOICE,
+                warmup_timeout=getattr(config, "VOICE_OVER_WARMUP_TIMEOUT", 2.0),
+            )
+            return self.voice_over_engine
+        except Exception as exc:
+            print(f"\n⚠️ Voice-over unavailable: {exc}")
+            return None
+
+    def workflow_voice_over(self):
+        """Speak a sample script using AVSpeechSynthesizer."""
+        engine = self._get_voice_over_engine()
+        if not engine:
+            return False
+
+        script = config.VOICE_OVER_SAMPLE_SCRIPT.strip()
+        if not script:
+            print("\n⚠️ No sample script configured.")
+            return False
+
+        print("\n" + "-" * 50)
+        print("🔊 VOICE OVER WORKFLOW")
+        print("-" * 50)
+        print(f"\n💬 Selected voice: {config.VOICE_OVER_VOICE}")
+        print("\n📄 Sample script:")
+        print("-" * 50)
+        print(script)
+        print("-" * 50)
+        print("\n🎧 Playing sample...")
+
+        try:
+            engine.speak(script)
+            print("\n✅ Voice over complete")
+            return True
+        except Exception as exc:
+            print(f"\n❌ Voice over failed: {exc}")
+            return False
+
+    def warm_up_voice_over(self) -> bool:
+        """Preload voice-over engine to avoid runtime delays."""
+        engine = self._get_voice_over_engine()
+        if not engine:
+            return False
+        try:
+            print("   🎧 Pre-warming voice over...")
+            engine.warm_up()
+            print("   ✅ Voice-over ready")
+            return True
+        except Exception as exc:
+            print(f"   ⚠️ Voice-over warm-up failed: {exc}")
+            return False
+
+    def shutdown(self):
+        """Release long-lived resources quietly."""
+        if self.voice_recognizer and hasattr(self.voice_recognizer, "shutdown"):
+            try:
+                self.voice_recognizer.shutdown()
+            except Exception as exc:
+                print(f"\n⚠️ Voice recognizer shutdown issue: {exc}")
+
     def mode_individual(self):
         """Run workflows individually with manual progression"""
         while True:
@@ -527,9 +635,10 @@ class WorkflowServer:
             print("  1. Screen Capture")
             print("  2. Gemini AI Analysis")
             print("  3. Voice Recognition" if self.voice_recognizer else "  3. Voice Recognition (unavailable)")
-            print("  4. Back to main menu")
+            print("  4. Voice Over (sample script)")
+            print("  5. Back to main menu")
 
-            choice = input("\nChoice [1-4]: ").strip()
+            choice = input("\nChoice [1-5]: ").strip()
 
             if choice == '1':
                 self.workflow_capture()
@@ -547,6 +656,9 @@ class WorkflowServer:
                     print("Voice recognition not available")
 
             elif choice == '4':
+                self.workflow_voice_over()
+
+            elif choice == '5':
                 break
             else:
                 print("Invalid choice")
@@ -827,6 +939,7 @@ class WorkflowServer:
             else:
                 print("Invalid choice")
 
+        self.shutdown()
         print("\n✅ Server stopped")
 
 
@@ -838,6 +951,8 @@ def main():
     except KeyboardInterrupt:
         print("\n\n⚠️ Interrupted by user")
         print("✅ Server stopped")
+    finally:
+        server.shutdown()
 
 
 if __name__ == "__main__":

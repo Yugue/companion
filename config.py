@@ -85,3 +85,14 @@ VOICE_PREEMPHASIS = 0.97     # Pre-emphasis factor (0 disables)
 VOICE_TARGET_RMS = 0.2       # Target RMS after normalization (0..1)
 VOICE_NOISE_FLOOR = 120.0    # Baseline noise gate threshold
 
+# ========== VOICE OVER (TTS) SETTINGS ==========
+
+VOICE_OVER_VOICE = "Samantha"  # macOS AVSpeech female voice
+VOICE_OVER_SAMPLE_SCRIPT = (
+    "Hey there! I'm your AI Screen Companion. "
+    "I can capture your screen, understand what you're working on, "
+    "and summarize it back to you. "
+    "Just ask, and I'll stay in sync with your workflow."
+)
+VOICE_OVER_WARMUP_TIMEOUT = 2.0  # seconds
+
