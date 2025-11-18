@@ -19,7 +19,7 @@ from vision.gemini import (
     analyze_webp_bytes,
     prewarm
 )
-from audio import StreamingRecognizer, PYAUDIO_AVAILABLE
+from voice_recognition import StreamingRecognizer, PYAUDIO_AVAILABLE
 import config
 
 

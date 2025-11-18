@@ -18,7 +18,7 @@ if 'dotenv' not in sys.modules:
     dotenv_module.load_dotenv = lambda *args, **kwargs: None
     sys.modules['dotenv'] = dotenv_module
 
-from audio.voice_recognition import StreamingRecognizer
+from voice_recognition.voice_recognition import StreamingRecognizer
 from server import WorkflowServer
 
 
