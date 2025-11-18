@@ -607,9 +607,9 @@ class WorkflowServer:
         print("🚀 AUTOMATIC WORKFLOW MODE (PARALLEL)")
         print("=" * 60)
         print("\nThis will run:")
-        print(f"  1. Screen capture at {config.DEFAULT_CAPTURE_WIDTH}×{config.DEFAULT_CAPTURE_HEIGHT} ({config.DEFAULT_CAPTURE_NAME})")
-        print(f"  2. Gemini AI analysis (parallel with saving)")
-        print(f"  3. Prompt: '{config.DEFAULT_GEMINI_PROMPT}'")
+        print("  1. Voice transcription (auto-stop on silence)")
+        print(f"  2. Screen capture at {config.DEFAULT_CAPTURE_WIDTH}×{config.DEFAULT_CAPTURE_HEIGHT} ({config.DEFAULT_CAPTURE_NAME})")
+        print(f"  3. Gemini AI analysis with captured transcript context")
 
         confirm = input("\nProceed? [y/N]: ").strip().lower()
         if confirm != 'y':
@@ -621,7 +621,23 @@ class WorkflowServer:
         # Track overall workflow time
         workflow_start = time.perf_counter()
 
-        # Step 1: Capture and get WebP bytes
+        voice_transcript = ""
+        if self.voice_recognizer:
+            print("\n" + "-" * 50)
+            print("🎙️ VOICE TRANSCRIPTION (AUTO)")
+            print("-" * 50)
+            voice_success = self.workflow_voice_recognition(auto_mode=False)
+            if voice_success:
+                try:
+                    voice_transcript = self.voice_recognizer.get_full_transcript().strip()
+                except Exception:
+                    voice_transcript = ""
+            if not voice_transcript:
+                print("\nℹ️ Voice transcription empty or skipped")
+        else:
+            print("\n⚠️ Voice recognition unavailable - skipping voice step")
+
+        # Step 2: Capture and get WebP bytes
         _, webp_data = self.workflow_capture_parallel(auto_mode=True)
         if not webp_data:
             print("\n❌ Workflow stopped: capture failed")
@@ -631,7 +647,11 @@ class WorkflowServer:
         print("   • Saving image to disk")
         print("   • Sending to Gemini AI")
 
-        # Step 2: Run save in background, Gemini in foreground for proper streaming
+        prompt = config.DEFAULT_GEMINI_PROMPT.strip()
+        if voice_transcript:
+            prompt = f"{prompt}\n\nVoice transcript:\n{voice_transcript}"
+
+        # Step 3: Run save in background, Gemini in foreground for proper streaming
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
             # Submit save task to background
             save_future = executor.submit(save_webp_to_file, webp_data, self.capture_dir)
@@ -639,7 +659,7 @@ class WorkflowServer:
             # Run Gemini analysis in main thread for proper streaming output
             gemini_result = self._run_gemini_analysis_on_bytes(
                 webp_data,
-                config.DEFAULT_GEMINI_PROMPT
+                prompt
             )
 
             # Wait for save to complete
@@ -661,7 +681,7 @@ class WorkflowServer:
 
         # Display timing report
         success = gemini_result is not None
-        self.display_workflow_report(total_workflow_time, success)
+        self.display_workflow_report(total_workflow_time, success, voice_transcript=voice_transcript)
 
     def _run_gemini_analysis_on_bytes(self, webp_data: bytes, prompt: str) -> Optional[str]:
         """
@@ -725,7 +745,7 @@ class WorkflowServer:
             print(f"\n❌ Error: {e}")
             return None
 
-    def display_workflow_report(self, total_time: float, success: bool):
+    def display_workflow_report(self, total_time: float, success: bool, voice_transcript: str = ""):
         """Display comprehensive timing report for automatic workflow"""
         print("\n" + "=" * 60)
         print("📊 WORKFLOW TIMING REPORT")
@@ -748,6 +768,13 @@ class WorkflowServer:
         # Summary
         print(f"\n📈 Summary:")
         print(f"   Total workflow time: {total_time:.2f}s")
+
+        if voice_transcript:
+            print(f"\n🗣️ Voice Transcript:")
+            words = len(voice_transcript.split())
+            print(f"   Words: {words}")
+            preview = voice_transcript if len(voice_transcript) <= 200 else voice_transcript[:200] + "..."
+            print(f"   Preview: {preview}")
 
         # Breakdown
         if self.workflow_times:
