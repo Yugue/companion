@@ -567,7 +567,13 @@ class WorkflowServer:
             return self.voice_over_engine
 
         try:
-            talking_speed = getattr(config, "VOICE_OVER_TALKING_SPEED", 0.714)
+            talking_speed = getattr(config, "VOICE_OVER_TALKING_SPEED", 0.75)
+            cheerfulness = getattr(config, "VOICE_OVER_CHEERFULNESS", 1.0)
+            articulation = getattr(config, "VOICE_OVER_ARTICULATION", 1.0)
+            sentence_silence = getattr(config, "VOICE_OVER_SENTENCE_SILENCE", 0.0)
+            volume = getattr(config, "VOICE_OVER_VOLUME", 1.0)
+            normalize = getattr(config, "VOICE_OVER_NORMALIZE", True)
+
             self.voice_over_engine = VoiceOverEngine(
                 piper_binary=getattr(config, "VOICE_OVER_PIPER_BINARY", "piper"),
                 model_path=getattr(
@@ -576,7 +582,12 @@ class WorkflowServer:
                 player_binary=getattr(
                     config, "VOICE_OVER_AUDIO_PLAYER", "/usr/bin/afplay"
                 ),
-                length_scale=talking_speed,  # Configurable talking speed
+                length_scale=talking_speed,  # Cadence/speech speed
+                noise_scale=cheerfulness,  # Cheerfulness/expressiveness
+                noise_w_scale=articulation,  # Articulation/phoneme clarity
+                sentence_silence=sentence_silence,  # Audio pause between sentences
+                volume=volume,  # Volume control
+                normalize=normalize,  # Audio normalization
             )
             return self.voice_over_engine
         except Exception as exc:

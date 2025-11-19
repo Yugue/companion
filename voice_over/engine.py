@@ -20,16 +20,24 @@ class VoiceOverEngine:
         model_path: str,
         player_binary: str,
         sample_rate: int = 22050,  # Note: Not used by piper, kept for compatibility
-        noise_scale: float = 0.667,
-        length_scale: float = 1.0,
+        noise_scale: float = 1.0,  # Cheerfulness/expressiveness
+        length_scale: float = 0.75,  # Cadence/speech speed
+        noise_w_scale: float = 1.0,  # Articulation/phoneme width noise
+        sentence_silence: float = 0.0,  # Audio silence after sentences
+        volume: float = 1.0,  # Volume multiplier
+        normalize: bool = True,  # Audio normalization
         speaker: Optional[str] = None,
     ):
         self.piper_binary = shutil.which(piper_binary) or piper_binary
         self.model_path = Path(model_path)
         self.player_binary = shutil.which(player_binary) or player_binary
         self.sample_rate = sample_rate  # Kept for backward compatibility, not used in command
-        self.noise_scale = noise_scale
-        self.length_scale = length_scale
+        self.noise_scale = noise_scale  # Cheerfulness
+        self.length_scale = length_scale  # Cadence/speed
+        self.noise_w_scale = noise_w_scale  # Articulation
+        self.sentence_silence = sentence_silence  # Audio pause
+        self.volume = volume  # Volume
+        self.normalize = normalize  # Normalization
         self.speaker = speaker
 
         if not Path(self.piper_binary).exists():
@@ -69,6 +77,9 @@ class VoiceOverEngine:
         *,
         noise_scale: Optional[float] = None,
         length_scale: Optional[float] = None,
+        noise_w_scale: Optional[float] = None,
+        sentence_silence: Optional[float] = None,
+        volume: Optional[float] = None,
     ) -> list[str]:
         args = [self.piper_binary, "--model", str(self.model_path)]
         if self.speaker:
@@ -79,10 +90,31 @@ class VoiceOverEngine:
                 str(noise_scale if noise_scale is not None else self.noise_scale),
                 "--length_scale",
                 str(length_scale if length_scale is not None else self.length_scale),
-                # Note: piper doesn't support --sample_rate parameter
-                # The sample rate is determined by the model itself
             ]
         )
+
+        # Add optional advanced parameters
+        if noise_w_scale is not None or self.noise_w_scale != 1.0:
+            args.extend([
+                "--noise_w_scale",
+                str(noise_w_scale if noise_w_scale is not None else self.noise_w_scale),
+            ])
+
+        if sentence_silence is not None or self.sentence_silence > 0:
+            args.extend([
+                "--sentence_silence",
+                str(sentence_silence if sentence_silence is not None else self.sentence_silence),
+            ])
+
+        if volume is not None or self.volume != 1.0:
+            args.extend([
+                "--volume",
+                str(volume if volume is not None else self.volume),
+            ])
+
+        if not self.normalize:
+            args.append("--no_normalize")
+
         return args
 
     def _synthesize_and_play(self, text: str):

@@ -97,13 +97,27 @@ VOICE_OVER_PIPER_HF_FILE = "en/en_US/amy/medium/en_US-amy-medium.onnx"
 VOICE_OVER_PIPER_MODEL_MD5 = "778d28aeb95fcdf8a882344d9df142fc"
 VOICE_OVER_AUDIO_PLAYER = "/usr/bin/afplay"  # macOS audio player
 VOICE_OVER_SAMPLE_STREAM = [
-    "Hey there!",
+    "Hey there! Welcome!",
     "I'm your AI Screen Companion.",
-    "I can capture your screen, understand what you're working on,",
-    "and summarize it back to you.",
-    "Just ask, and I'll stay in sync with your workflow.",
+    "I can capture your screen, understand what you're working on, and summarize it back to you.",
+    "Just ask me anything, and I'll stay in sync with your workflow.",
+    "Let's get started!",
 ]
 VOICE_OVER_WARMUP_TIMEOUT = 2.0  # seconds
-VOICE_OVER_TALKING_SPEED = 0.714  # 1.4x faster speech (lower = faster, 1.0 = normal)
-VOICE_OVER_SENTENCE_PAUSE = 0.0  # seconds pause between sentences (0 = no pause)
+
+# ===== VOICE PARAMETERS =====
+# Speech Rate & Timing
+VOICE_OVER_TALKING_SPEED = 0.75  # Cadence/Speed (0.5=slow, 0.75=natural, 1.0=normal, 2.0=very fast)
+VOICE_OVER_SENTENCE_SILENCE = 0.0  # Seconds of audio silence after each sentence (0=none, 0.3=natural pause)
+
+# Voice Expression & Quality
+VOICE_OVER_CHEERFULNESS = 1.0  # Noise scale for expressiveness (0.667=monotone, 0.85=cheerful, 1.0=maximum variation)
+VOICE_OVER_ARTICULATION = 1.0  # Phoneme width noise for clarity (0.5=clear/sharp, 1.0=natural, 2.0=blurry)
+
+# Audio Quality
+VOICE_OVER_VOLUME = 1.0  # Volume multiplier (0.5=quiet, 1.0=normal, 2.0=loud)
+VOICE_OVER_NORMALIZE = True  # Normalize audio to prevent clipping
+
+# Visual Streaming
+VOICE_OVER_SENTENCE_PAUSE = 0.0  # Visual pause between sentences on screen (0 = no pause)
 
