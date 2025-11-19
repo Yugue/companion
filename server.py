@@ -567,6 +567,7 @@ class WorkflowServer:
             return self.voice_over_engine
 
         try:
+            talking_speed = getattr(config, "VOICE_OVER_TALKING_SPEED", 0.714)
             self.voice_over_engine = VoiceOverEngine(
                 piper_binary=getattr(config, "VOICE_OVER_PIPER_BINARY", "piper"),
                 model_path=getattr(
@@ -575,6 +576,7 @@ class WorkflowServer:
                 player_binary=getattr(
                     config, "VOICE_OVER_AUDIO_PLAYER", "/usr/bin/afplay"
                 ),
+                length_scale=talking_speed,  # Configurable talking speed
             )
             return self.voice_over_engine
         except Exception as exc:
@@ -638,8 +640,8 @@ class WorkflowServer:
                         except Exception as e:
                             print(f"\n⚠️ Voice synthesis error: {e}")
                     else:
-                        # Wait for next sentence to be available
-                        time.sleep(0.05)
+                        # Wait for next sentence to be available (very short poll interval)
+                        time.sleep(0.001)  # 1ms check interval for responsiveness
 
             # Start voice worker in background
             voice_thread = threading.Thread(target=voice_worker, daemon=True)
@@ -661,7 +663,8 @@ class WorkflowServer:
 
                 # Add a period pause visually
                 print()  # New line after sentence
-                time.sleep(0.2)  # Natural pause between sentences visually
+                sentence_pause = getattr(config, "VOICE_OVER_SENTENCE_PAUSE", 0.0125)
+                time.sleep(sentence_pause)  # Configurable pause between sentences
 
             print()  # Extra line after all text
 

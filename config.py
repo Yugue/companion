@@ -104,4 +104,6 @@ VOICE_OVER_SAMPLE_STREAM = [
     "Just ask, and I'll stay in sync with your workflow.",
 ]
 VOICE_OVER_WARMUP_TIMEOUT = 2.0  # seconds
+VOICE_OVER_TALKING_SPEED = 0.714  # 1.4x faster speech (lower = faster, 1.0 = normal)
+VOICE_OVER_SENTENCE_PAUSE = 0.0  # seconds pause between sentences (0 = no pause)
 
