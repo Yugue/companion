@@ -1,66 +1,118 @@
 """
-Minimal wrapper around a Swift-based AVSpeechSynthesizer helper.
+Voice-over engine backed by Piper (https://github.com/rhasspy/piper).
+Produces high-quality neural speech locally with minimal latency.
 """
 from __future__ import annotations
 
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 
 class VoiceOverEngine:
-    """Dispatches text-to-speech via a Swift helper that uses AVSpeechSynthesizer."""
+    """Stream text to Piper and play audio locally."""
 
     def __init__(
         self,
-        voice: str,
-        swift_helper: Optional[Path] = None,
-        swift_binary: Optional[str] = None,
-        warmup_timeout: float = 5.0,
+        piper_binary: str,
+        model_path: str,
+        player_binary: str,
+        sample_rate: int = 22050,  # Note: Not used by piper, kept for compatibility
+        noise_scale: float = 0.667,
+        length_scale: float = 1.0,
+        speaker: Optional[str] = None,
     ):
-        self.voice = voice
-        self.swift_helper = swift_helper or Path(__file__).with_name("say.swift")
-        self.swift_binary = swift_binary or shutil.which("swift") or "/usr/bin/swift"
-        self.warmup_timeout = warmup_timeout
+        self.piper_binary = shutil.which(piper_binary) or piper_binary
+        self.model_path = Path(model_path)
+        self.player_binary = shutil.which(player_binary) or player_binary
+        self.sample_rate = sample_rate  # Kept for backward compatibility, not used in command
+        self.noise_scale = noise_scale
+        self.length_scale = length_scale
+        self.speaker = speaker
 
-        if not Path(self.swift_binary).exists():
+        if not Path(self.piper_binary).exists():
             raise RuntimeError(
-                "Swift compiler not found. Install Xcode Command Line Tools (xcode-select --install)."
+                f"Piper executable not found: {self.piper_binary}. "
+                "Install piper-tts and ensure the binary is on PATH."
             )
 
-        if not self.swift_helper.exists():
-            raise RuntimeError(f"Swift helper missing: {self.swift_helper}")
+        if not self.model_path.exists():
+            raise RuntimeError(
+                f"Piper model not found at {self.model_path}. "
+                "Download the Amy high-quality model and update VOICE_OVER_PIPER_MODEL."
+            )
 
-    def speak(self, text: str):
-        """Convert text to speech with minimal latency."""
-        if not text or not text.strip():
-            return
-        self._run_helper(text.strip(), warmup=False)
+        if not Path(self.player_binary).exists():
+            raise RuntimeError(
+                f"Audio player not found: {self.player_binary}. "
+                "Set VOICE_OVER_AUDIO_PLAYER to a valid command (e.g. /usr/bin/afplay)."
+            )
 
     def warm_up(self):
-        """Preload AVSpeechSynthesizer to avoid first-run lag."""
-        self._run_helper("Warm up", warmup=True, timeout=self.warmup_timeout)
+        """Generate a tiny clip to ensure the model is resident in memory."""
+        self._synthesize(text="Warm up", play=False, length_scale_override=1.2)
 
-    def _run_helper(self, text: str, warmup: bool, timeout: Optional[float] = None):
-        cmd = [
-            self.swift_binary,
-            str(self.swift_helper),
-            "--voice",
-            self.voice,
-            "--text",
-            text,
-        ]
+    def speak_stream(self, chunks: Iterable[str]):
+        """Speak incremental chunks sequentially with minimal overhead."""
+        for chunk in chunks:
+            text = (chunk or "").strip()
+            if not text:
+                continue
+            self._synthesize_and_play(text)
 
-        if warmup:
-            cmd.append("--warmup")
+    # Internal helpers -----------------------------------------------------
+
+    def _build_base_command(
+        self,
+        *,
+        noise_scale: Optional[float] = None,
+        length_scale: Optional[float] = None,
+    ) -> list[str]:
+        args = [self.piper_binary, "--model", str(self.model_path)]
+        if self.speaker:
+            args.extend(["--speaker", self.speaker])
+        args.extend(
+            [
+                "--noise_scale",
+                str(noise_scale if noise_scale is not None else self.noise_scale),
+                "--length_scale",
+                str(length_scale if length_scale is not None else self.length_scale),
+                # Note: piper doesn't support --sample_rate parameter
+                # The sample rate is determined by the model itself
+            ]
+        )
+        return args
+
+    def _synthesize_and_play(self, text: str):
+        self._synthesize(text=text, play=True)
+
+    def _synthesize(
+        self,
+        text: str,
+        play: bool,
+        length_scale_override: Optional[float] = None,
+        noise_scale_override: Optional[float] = None,
+    ):
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_wave:
+            tmp_path = Path(tmp_wave.name)
 
         try:
-            subprocess.run(cmd, check=True, timeout=timeout)
-        except subprocess.TimeoutExpired as exc:
-            if warmup:
-                raise RuntimeError("Voice-over warm-up timed out") from exc
-            raise
-        except subprocess.CalledProcessError as exc:
-            raise RuntimeError(f"Voice-over helper failed: {exc}") from exc
+            cmd = self._build_base_command(
+                noise_scale=noise_scale_override,
+                length_scale=length_scale_override,
+            ) + ["--output_file", str(tmp_path)]
+            # Piper now expects text via stdin instead of --text parameter
+            subprocess.run(cmd, check=True, input=text.encode('utf-8'), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            if play:
+                subprocess.run(
+                    [self.player_binary, str(tmp_path)],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+        finally:
+            tmp_path.unlink(missing_ok=True)
 

@@ -7,6 +7,7 @@ import sys
 import time
 import os
 import subprocess
+import hashlib
 from pathlib import Path
 from typing import Optional, Tuple
 import concurrent.futures
@@ -55,7 +56,8 @@ class WorkflowServer:
         # 4. Check speaker permission / output availability (optional for voice-over)
         self.check_audio_output_available()
 
-        # 5. Warm up voice-over for instant playback
+        # 5. Ensure voice-over assets exist and warm up for instant playback
+        self.ensure_piper_installation()
         self.warm_up_voice_over()
 
         # 6. Pre-warm both systems for instant response
@@ -566,8 +568,13 @@ class WorkflowServer:
 
         try:
             self.voice_over_engine = VoiceOverEngine(
-                voice=config.VOICE_OVER_VOICE,
-                warmup_timeout=getattr(config, "VOICE_OVER_WARMUP_TIMEOUT", 2.0),
+                piper_binary=getattr(config, "VOICE_OVER_PIPER_BINARY", "piper"),
+                model_path=getattr(
+                    config, "VOICE_OVER_PIPER_MODEL", "models/en_GB-amy-medium.onnx"
+                ),
+                player_binary=getattr(
+                    config, "VOICE_OVER_AUDIO_PLAYER", "/usr/bin/afplay"
+                ),
             )
             return self.voice_over_engine
         except Exception as exc:
@@ -575,32 +582,100 @@ class WorkflowServer:
             return None
 
     def workflow_voice_over(self):
-        """Speak a sample script using AVSpeechSynthesizer."""
+        """Stream text and speak it using voice-over, similar to Gemini text streaming."""
         engine = self._get_voice_over_engine()
         if not engine:
             return False
 
-        script = config.VOICE_OVER_SAMPLE_SCRIPT.strip()
-        if not script:
+        # Get the sample stream from config
+        stream = getattr(config, "VOICE_OVER_SAMPLE_STREAM", None)
+        if isinstance(stream, str):
+            stream = [stream]
+        if not stream:
             print("\n⚠️ No sample script configured.")
+            return False
+        stream = [chunk.strip() for chunk in stream if chunk and chunk.strip()]
+        if not stream:
+            print("\n⚠️ Sample script is empty.")
             return False
 
         print("\n" + "-" * 50)
-        print("🔊 VOICE OVER WORKFLOW")
+        print("🔊 VOICE OVER STREAMING WORKFLOW")
         print("-" * 50)
-        print(f"\n💬 Selected voice: {config.VOICE_OVER_VOICE}")
-        print("\n📄 Sample script:")
+        print(
+            "\n💬 Piper model:",
+            getattr(config, "VOICE_OVER_PIPER_MODEL", "models/en_GB-amy-medium.onnx"),
+        )
+        print("\n🎤 Streaming text and speaking...")
         print("-" * 50)
-        print(script)
-        print("-" * 50)
-        print("\n🎧 Playing sample...")
 
         try:
-            engine.speak(script)
-            print("\n✅ Voice over complete")
+            import time
+            import threading
+
+            # Simulate text streaming like Gemini responses
+            print("\n📝 Streaming text:\n")
+
+            # Queue for sentences to be spoken
+            voice_queue = []
+            voice_lock = threading.Lock()
+
+            def voice_worker():
+                """Background thread to speak complete sentences."""
+                sentences_spoken = 0
+                while sentences_spoken < len(stream):
+                    with voice_lock:
+                        if sentences_spoken < len(voice_queue):
+                            sentence = voice_queue[sentences_spoken]
+                            sentences_spoken += 1
+                        else:
+                            sentence = None
+
+                    if sentence:
+                        try:
+                            # Speak the complete sentence without interruption
+                            engine._synthesize_and_play(sentence)
+                        except Exception as e:
+                            print(f"\n⚠️ Voice synthesis error: {e}")
+                    else:
+                        # Wait for next sentence to be available
+                        time.sleep(0.05)
+
+            # Start voice worker in background
+            voice_thread = threading.Thread(target=voice_worker, daemon=True)
+            voice_thread.start()
+
+            # Process each sentence
+            for sentence_idx, sentence in enumerate(stream):
+                words = sentence.split()
+
+                # Add sentence to voice queue immediately so voice can start ASAP
+                with voice_lock:
+                    voice_queue.append(sentence)
+
+                # Stream words visually for display effect
+                for word_idx, word in enumerate(words):
+                    print(word, end=" ", flush=True)
+                    # Optimal visual streaming speed (0.04s per word)
+                    time.sleep(0.04)
+
+                # Add a period pause visually
+                print()  # New line after sentence
+                time.sleep(0.2)  # Natural pause between sentences visually
+
+            print()  # Extra line after all text
+
+            # Wait for voice to finish speaking all sentences
+            voice_thread.join(timeout=30)
+
+            print("-" * 50)
+            print("✅ Voice over streaming complete")
             return True
+
         except Exception as exc:
-            print(f"\n❌ Voice over failed: {exc}")
+            print(f"\n❌ Voice over streaming failed: {exc}")
+            import traceback
+            traceback.print_exc()
             return False
 
     def warm_up_voice_over(self) -> bool:
@@ -616,6 +691,117 @@ class WorkflowServer:
         except Exception as exc:
             print(f"   ⚠️ Voice-over warm-up failed: {exc}")
             return False
+
+    def ensure_piper_installation(self):
+        """Ensure Piper model and config exist; download if missing."""
+        model_path = Path(getattr(config, "VOICE_OVER_PIPER_MODEL", "models/en_GB-amy-medium.onnx"))
+        repo = getattr(config, "VOICE_OVER_PIPER_HF_REPO", "rhasspy/piper-voices")
+        hf_file = getattr(
+            config,
+            "VOICE_OVER_PIPER_HF_FILE",
+            "en/en_US/amy/medium/en_US-amy-medium.onnx",
+        )
+        expected_md5 = getattr(config, "VOICE_OVER_PIPER_MODEL_MD5", "").lower()
+
+        # Check for both model and config file
+        config_path = Path(str(model_path) + ".json")
+        model_valid = model_path.exists() and self._is_valid_piper_model(model_path, expected_md5)
+        config_valid = config_path.exists() and config_path.stat().st_size > 100
+
+        if model_valid and config_valid:
+            return
+
+        if model_path.exists() and not model_valid:
+            print("   ⚠️ Existing Piper model is invalid. Re-downloading...")
+            model_path.unlink(missing_ok=True)
+
+        model_path.parent.mkdir(parents=True, exist_ok=True)
+
+        # Download model file if needed
+        if not model_path.exists():
+            print(f"   ⬇️ Downloading Piper model to {model_path} ...")
+            temp_path = model_path.with_suffix(".download")
+            temp_path.unlink(missing_ok=True)
+
+            try:
+                import urllib.request
+                import shutil
+
+                base = f"https://huggingface.co/{repo}/resolve/main/{hf_file}"
+                url = f"{base}?download=1"
+                request = urllib.request.Request(url, headers={"User-Agent": "piper-downloader"})
+                with urllib.request.urlopen(request, context=self._urllib_ssl_context()) as resp, temp_path.open("wb") as out_file:
+                    shutil.copyfileobj(resp, out_file)
+            except Exception as exc:
+                print(f"   ❌ Failed to download Piper model: {exc}")
+                if "CERTIFICATE_VERIFY_FAILED" in str(exc):
+                    print("   💡 Hugging Face downloads require system certificates.")
+                    print("   On macOS, run: /Applications/Python\\ 3.11/Install\\ Certificates.command")
+                temp_path.unlink(missing_ok=True)
+                return
+
+            temp_path.replace(model_path)
+
+            if not self._is_valid_piper_model(model_path, expected_md5):
+                print("   ❌ Piper model verification failed after download.")
+                model_path.unlink(missing_ok=True)
+                return
+
+        # Download config file if needed
+        if not config_path.exists():
+            print(f"   ⬇️ Downloading Piper config to {config_path} ...")
+            temp_config = config_path.with_suffix(".download")
+            temp_config.unlink(missing_ok=True)
+
+            try:
+                import urllib.request
+                import shutil
+
+                base = f"https://huggingface.co/{repo}/resolve/main/{hf_file}.json"
+                url = f"{base}?download=1"
+                request = urllib.request.Request(url, headers={"User-Agent": "piper-downloader"})
+                with urllib.request.urlopen(request, context=self._urllib_ssl_context()) as resp, temp_config.open("wb") as out_file:
+                    shutil.copyfileobj(resp, out_file)
+            except Exception as exc:
+                print(f"   ❌ Failed to download Piper config: {exc}")
+                temp_config.unlink(missing_ok=True)
+                return
+
+            temp_config.replace(config_path)
+
+        print("   ✅ Piper model ready")
+
+    def _md5_file(self, path: Path) -> str:
+        hasher = hashlib.md5()
+        with path.open("rb") as f:
+            for chunk in iter(lambda: f.read(8192), b""):
+                hasher.update(chunk)
+        return hasher.hexdigest().lower()
+
+    def _is_valid_piper_model(self, path: Path, expected_md5: str) -> bool:
+        if not path.exists():
+            return False
+
+        # Basic sanity checks: size > 1MB
+        if path.stat().st_size < 1_000_000:
+            return False
+
+        if expected_md5:
+            return self._md5_file(path) == expected_md5
+
+        return True
+
+    def _urllib_ssl_context(self):
+        import ssl
+        try:
+            import certifi
+            ctx = ssl.create_default_context(cafile=certifi.where())
+        except Exception:
+            ctx = ssl.create_default_context()
+        ctx.check_hostname = True
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        return ctx
+
 
     def shutdown(self):
         """Release long-lived resources quietly."""

@@ -1,5 +1,5 @@
 """
-Voice-over helper using macOS AVSpeechSynthesizer via a tiny Swift shim.
+Voice-over helper using Piper (ONNX) for high-quality speech synthesis.
 """
 
 from .engine import VoiceOverEngine

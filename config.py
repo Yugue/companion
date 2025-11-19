@@ -2,6 +2,7 @@
 Configuration settings for AI Screen Companion
 Central location for all default values and settings
 """
+from pathlib import Path
 
 # ========== CAPTURE SETTINGS ==========
 
@@ -87,12 +88,20 @@ VOICE_NOISE_FLOOR = 120.0    # Baseline noise gate threshold
 
 # ========== VOICE OVER (TTS) SETTINGS ==========
 
-VOICE_OVER_VOICE = "Samantha"  # macOS AVSpeech female voice
-VOICE_OVER_SAMPLE_SCRIPT = (
-    "Hey there! I'm your AI Screen Companion. "
-    "I can capture your screen, understand what you're working on, "
-    "and summarize it back to you. "
-    "Just ask, and I'll stay in sync with your workflow."
-)
+VOICE_OVER_PIPER_BINARY = "piper"  # Path to Piper executable (on PATH)
+VOICE_OVER_PIPER_MODEL = str(
+    Path(__file__).parent / "voice_over" / "models" / "en_US-amy-medium.onnx"
+)  # High-quality Amy model (Amy - medium)
+VOICE_OVER_PIPER_HF_REPO = "rhasspy/piper-voices"
+VOICE_OVER_PIPER_HF_FILE = "en/en_US/amy/medium/en_US-amy-medium.onnx"
+VOICE_OVER_PIPER_MODEL_MD5 = "778d28aeb95fcdf8a882344d9df142fc"
+VOICE_OVER_AUDIO_PLAYER = "/usr/bin/afplay"  # macOS audio player
+VOICE_OVER_SAMPLE_STREAM = [
+    "Hey there!",
+    "I'm your AI Screen Companion.",
+    "I can capture your screen, understand what you're working on,",
+    "and summarize it back to you.",
+    "Just ask, and I'll stay in sync with your workflow.",
+]
 VOICE_OVER_WARMUP_TIMEOUT = 2.0  # seconds
 
