@@ -7,11 +7,14 @@ import sys
 import base64
 import time
 import threading
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 from pathlib import Path
 
 import google.generativeai as genai
 from dotenv import load_dotenv
+
+# Import config for assistant settings
+import config as app_config
 
 # No PIL needed - optimization moved to capture stage if needed
 
@@ -115,6 +118,143 @@ def prewarm() -> bool:
     except:
         return False
 
+
+def build_assistant_contents(image_bytes: bytes, user_text: str) -> List[Dict]:
+    """
+    Build request contents with system prompt + few-shot examples + image.
+    The prompt is carefully structured to enforce the assistant persona and style.
+
+    Args:
+        image_bytes: WebP screenshot bytes
+        user_text: User's voice transcription
+
+    Returns:
+        List of content parts for Gemini API
+    """
+    # Get system prompt and few-shot block from config
+    system_prompt = getattr(app_config, "ASSISTANT_SYSTEM_PROMPT", "")
+    fewshot_block = getattr(app_config, "ASSISTANT_FEWSHOT_BLOCK", "")
+
+    # Build complete prompt: system instruction + few-shot examples + user question
+    # Format the fewshot block with user's actual question
+    formatted_fewshot = fewshot_block.format(user_text=user_text.strip())
+
+    # Combine with clear separation for maximum clarity
+    text_prompt = f"{system_prompt}\n\n{formatted_fewshot}"
+
+    # Encode image
+    image_base64 = base64.b64encode(image_bytes).decode('ascii')
+
+    # Build contents with image and text
+    # Image first for vision context, then text instruction
+    return [
+        {
+            "role": "user",
+            "parts": [
+                {
+                    "inline_data": {
+                        "mime_type": "image/webp",
+                        "data": image_base64,
+                    }
+                },
+                {
+                    "text": text_prompt
+                },
+            ],
+        }
+    ]
+
+
+def analyze_assistant_request(
+    image_bytes: bytes,
+    user_text: str,
+    model: str = None,
+    stream: bool = True,
+) -> Optional[str]:
+    """
+    Analyze screen with on-screen assistant persona and system instruction.
+
+    Uses few-shot examples and system prompt for consistent, helpful responses.
+    Perfect for real-time voice-based interactions.
+
+    Args:
+        image_bytes: WebP screenshot bytes
+        user_text: User's voice transcription
+        model: Model name (default: ASSISTANT_MODEL_ID from config)
+        stream: Whether to stream response (for TTS integration)
+
+    Returns:
+        The complete response text or None if error
+    """
+    if model is None:
+        model = getattr(app_config, "ASSISTANT_MODEL_ID", "gemini-2.5-flash-lite")
+
+    # Validate model
+    if model not in SUPPORTED_MODELS:
+        print(f"Error: Unsupported model '{model}'. Use one of: {SUPPORTED_MODELS}", file=sys.stderr)
+        return None
+
+    # Get assistant generation config
+    assistant_config = getattr(app_config, "ASSISTANT_GENERATION_CONFIG", {
+        "max_output_tokens": 128,
+        "temperature": 0.35,
+        "top_p": 0.8,
+        "top_k": 32,
+    })
+
+    # Create model with custom config (system instruction embedded in text prompt)
+    gemini_model = genai.GenerativeModel(
+        model_name=model,
+        generation_config=assistant_config,
+    )
+
+    # Build contents with few-shot examples
+    contents = build_assistant_contents(image_bytes, user_text)
+
+    # Check size limit
+    if len(image_bytes) >= 20 * 1024 * 1024:
+        size_mb = len(image_bytes) / (1024 * 1024)
+        print(f"Error: Image too large ({size_mb:.1f} MB). Max: 20 MB", file=sys.stderr)
+        return None
+
+    # Request options
+    request_options = {
+        "timeout": 30,
+        "retry": None,
+    }
+
+    # Make request with streaming for TTS
+    try:
+        if stream:
+            response = gemini_model.generate_content(
+                contents,
+                stream=True,
+                request_options=request_options
+            )
+
+            chunks = []
+            for chunk in response:
+                if chunk.text:
+                    print(chunk.text, end="", flush=True)
+                    chunks.append(chunk.text)
+
+            if chunks:
+                print()
+            return "".join(chunks) if chunks else None
+        else:
+            response = gemini_model.generate_content(
+                contents,
+                request_options=request_options
+            )
+            return response.text if response and response.text else None
+
+    except Exception as e:
+        error_str = str(e)
+        if "429" in error_str:
+            print("Rate limited", file=sys.stderr)
+        else:
+            print(f"Error in analyze_assistant_request: {error_str}", file=sys.stderr)
+        return None
 
 
 def analyze_webp_bytes(

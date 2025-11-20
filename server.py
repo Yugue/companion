@@ -19,6 +19,7 @@ from capture.mac_screencap_once import capture_fullscreen_once, prewarm_capture_
 from vision.gemini import (
     analyze_latest_capture_inline_sync,
     analyze_webp_bytes,
+    analyze_assistant_request,
     prewarm
 )
 from voice_recognition import StreamingRecognizer, PYAUDIO_AVAILABLE
@@ -916,12 +917,13 @@ class WorkflowServer:
     def mode_automatic(self):
         """Run workflows automatically with parallel processing"""
         print("\n" + "=" * 60)
-        print("🚀 AUTOMATIC WORKFLOW MODE (PARALLEL)")
+        print("🚀 AUTOMATIC WORKFLOW MODE")
         print("=" * 60)
-        print("\nThis will run:")
+        print("\nWorkflow Steps:")
         print("  1. Voice transcription (auto-stop on silence)")
-        print(f"  2. Screen capture at {config.DEFAULT_CAPTURE_WIDTH}×{config.DEFAULT_CAPTURE_HEIGHT} ({config.DEFAULT_CAPTURE_NAME})")
-        print(f"  3. Gemini AI analysis with captured transcript context")
+        print(f"  2. Screen capture at {config.DEFAULT_CAPTURE_WIDTH}×{config.DEFAULT_CAPTURE_HEIGHT}")
+        print(f"  3. Gemini AI analysis with transcript context")
+        print("  4. Voice-over response (speak the AI response)")
 
         confirm = input("\nProceed? [y/N]: ").strip().lower()
         if confirm != 'y':
@@ -988,11 +990,17 @@ class WorkflowServer:
             print("-" * 50)
             print(gemini_result)
 
+        # Step 4: Speak the Gemini response as final step
+        voice_over_success = False
+        if gemini_result:
+            print("\n")  # Spacing
+            voice_over_success = self._speak_gemini_response(gemini_result)
+
         # Calculate total workflow time
         total_workflow_time = time.perf_counter() - workflow_start
 
         # Display timing report
-        success = gemini_result is not None
+        success = gemini_result is not None and voice_over_success
         self.display_workflow_report(total_workflow_time, success, voice_transcript=voice_transcript)
 
     def _run_gemini_analysis_on_bytes(self, webp_data: bytes, prompt: str) -> Optional[str]:
@@ -1057,55 +1065,152 @@ class WorkflowServer:
             print(f"\n❌ Error: {e}")
             return None
 
+    def _speak_gemini_response(self, response_text: str) -> bool:
+        """
+        Speak Gemini response using voice-over.
+        Called after Gemini analysis completes.
+        """
+        import time
+
+        if not response_text or not response_text.strip():
+            print("\n⚠️ No response text to speak")
+            return False
+
+        # Get voice-over engine
+        engine = self._get_voice_over_engine()
+        if not engine:
+            print("\n⚠️ Voice-over unavailable")
+            return False
+
+        print("\n" + "-" * 50)
+        print("🎤 VOICE-OVER RESPONSE")
+        print("-" * 50)
+
+        # Start timing voice-over
+        voice_start = time.perf_counter()
+
+        try:
+            # Split into sentences for natural speaking
+            sentences = [s.strip() for s in response_text.split('.') if s.strip()]
+            if not sentences:
+                print("\n⚠️ No sentences to speak")
+                return False
+
+            print(f"\n📝 Speaking {len(sentences)} sentence(s)...")
+            print("-" * 50)
+
+            # Speak each sentence
+            for sentence in sentences:
+                # Add period back for natural reading
+                full_sentence = sentence + "." if not sentence.endswith(".") else sentence
+                try:
+                    engine._synthesize_and_play(full_sentence)
+                except Exception as error:
+                    print(f"⚠️ Sentence skipped: {error}")
+                    continue
+
+            # Calculate and store voice-over time
+            voice_time = time.perf_counter() - voice_start
+            self.workflow_times['voice_over'] = voice_time
+
+            print("\n" + "-" * 50)
+            print("✅ Voice-over complete")
+            return True
+
+        except Exception as e:
+            print(f"\n❌ Voice-over failed: {e}")
+            return False
+
     def display_workflow_report(self, total_time: float, success: bool, voice_transcript: str = ""):
-        """Display comprehensive timing report for automatic workflow"""
-        print("\n" + "=" * 60)
+        """Display clean table with workflow timing report"""
+        print("\n" + "=" * 70)
         print("📊 WORKFLOW TIMING REPORT")
-        print("=" * 60)
+        print("=" * 70)
 
-        # Capture timing
+        # Build table data
+        table_data = []
+        total_accounted = 0
+
+        # Voice Transcription
+        if 'voice_transcription' in self.workflow_times:
+            time_ms = self.workflow_times['voice_transcription'] * 1000
+            table_data.append(("1. Voice Transcription", f"{time_ms:.1f}ms", f"{(time_ms/1000):.3f}s"))
+            total_accounted += self.workflow_times['voice_transcription']
+
+        # Screen Capture
         if 'capture' in self.workflow_times:
-            capture_time = self.workflow_times['capture']
-            print(f"\n📸 Screen Capture:")
-            print(f"   Resolution: {config.DEFAULT_CAPTURE_WIDTH}×{config.DEFAULT_CAPTURE_HEIGHT}")
-            print(f"   Time: {capture_time*1000:.1f}ms")
+            time_ms = self.workflow_times['capture'] * 1000
+            table_data.append(("2. Screen Capture", f"{time_ms:.1f}ms", f"{(time_ms/1000):.3f}s"))
+            total_accounted += self.workflow_times['capture']
 
-        # Gemini timing
+        # Gemini Analysis
         if 'gemini' in self.workflow_times:
-            gemini_time = self.workflow_times['gemini']
-            print(f"\n🤖 Gemini AI Analysis:")
-            print(f"   Model: {config.GEMINI_MODEL}")
-            print(f"   Time: {gemini_time:.2f}s")
+            time_s = self.workflow_times['gemini']
+            time_ms = time_s * 1000
+            table_data.append(("3. Gemini AI Analysis", f"{time_ms:.1f}ms", f"{time_s:.3f}s"))
+            total_accounted += time_s
+
+        # Voice-Over
+        if 'voice_over' in self.workflow_times:
+            time_s = self.workflow_times['voice_over']
+            time_ms = time_s * 1000
+            table_data.append(("4. Voice-Over Response", f"{time_ms:.1f}ms", f"{time_s:.3f}s"))
+            total_accounted += time_s
+
+        # Print table header
+        print("\n┌" + "─" * 68 + "┐")
+        print("│ Step                           │ Time (ms)       │ Time (s)       │")
+        print("├" + "─" * 68 + "┤")
+
+        # Print table rows
+        for step, time_ms, time_s in table_data:
+            print(f"│ {step:<30} │ {time_ms:>14} │ {time_s:>14} │")
+
+        # Total row
+        print("├" + "─" * 68 + "┤")
+        total_ms = total_time * 1000
+        print(f"│ {'TOTAL':<30} │ {total_ms:>14.1f} │ {total_time:>14.3f} │")
+        print("└" + "─" * 68 + "┘")
+
+        # Percentage breakdown
+        if total_time > 0 and table_data:
+            print("\n📈 Time Breakdown (%):")
+            print("┌" + "─" * 68 + "┐")
+            for step, time_val, _ in table_data:
+                step_name = step.split(". ", 1)[1] if ". " in step else step
+
+                # Calculate percentage
+                if 'transcription' in step.lower():
+                    percentage = (self.workflow_times.get('voice_transcription', 0) / total_time * 100) if total_time > 0 else 0
+                elif 'capture' in step.lower():
+                    percentage = (self.workflow_times.get('capture', 0) / total_time * 100) if total_time > 0 else 0
+                elif 'gemini' in step.lower():
+                    percentage = (self.workflow_times.get('gemini', 0) / total_time * 100) if total_time > 0 else 0
+                elif 'voice' in step.lower() and 'transcription' not in step.lower():
+                    percentage = (self.workflow_times.get('voice_over', 0) / total_time * 100) if total_time > 0 else 0
+                else:
+                    percentage = 0
+
+                bar_length = int(percentage / 2)
+                bar = "█" * bar_length + "░" * (50 - bar_length)
+                print(f"│ {step_name:<30} │ {bar:<50} {percentage:>5.1f}% │")
+            print("└" + "─" * 68 + "┘")
 
         # Summary
-        print(f"\n📈 Summary:")
-        print(f"   Total workflow time: {total_time:.2f}s")
-
+        print("\n📝 Summary:")
         if voice_transcript:
-            print(f"\n🗣️ Voice Transcript:")
             words = len(voice_transcript.split())
-            print(f"   Words: {words}")
-            preview = voice_transcript if len(voice_transcript) <= 200 else voice_transcript[:200] + "..."
-            print(f"   Preview: {preview}")
+            print(f"  • Voice Input: {words} words")
+        print(f"  • Total Time: {total_time:.2f}s")
+        print(f"  • Status: {'✅ SUCCESS' if success else '⚠️ INCOMPLETE'}")
 
-        # Breakdown
-        if self.workflow_times:
-            capture_pct = (self.workflow_times.get('capture', 0) / total_time) * 100
-            gemini_pct = (self.workflow_times.get('gemini', 0) / total_time) * 100
-            overhead_pct = 100 - capture_pct - gemini_pct
-
-            print(f"\n   Time breakdown:")
-            print(f"   • Capture: {capture_pct:.1f}%")
-            print(f"   • AI Analysis: {gemini_pct:.1f}%")
-            print(f"   • Overhead: {overhead_pct:.1f}%")
-
-        # Status
-        print("\n" + "=" * 60)
+        # Status footer
+        print("\n" + "=" * 70)
         if success:
-            print("✅ WORKFLOW COMPLETED SUCCESSFULLY")
+            print("✅ AUTOMATIC WORKFLOW COMPLETED SUCCESSFULLY")
         else:
-            print("⚠️ WORKFLOW COMPLETED WITH ERRORS")
-        print("=" * 60)
+            print("⚠️ AUTOMATIC WORKFLOW COMPLETED WITH ERRORS")
+        print("=" * 70)
 
     def run(self):
         """Main server loop"""
