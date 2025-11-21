@@ -915,90 +915,74 @@ class WorkflowServer:
             return None, None
 
     def mode_automatic(self):
-        """Run workflows automatically with parallel processing"""
+        """Continuous automatic workflow - always listening for voice"""
+        import queue
+
         print("\n" + "=" * 60)
-        print("🚀 AUTOMATIC WORKFLOW MODE")
+        print("🚀 CONTINUOUS AUTOMATIC WORKFLOW")
         print("=" * 60)
-        print("\nWorkflow Steps:")
-        print("  1. Voice transcription (auto-stop on silence)")
-        print(f"  2. Screen capture at {config.DEFAULT_CAPTURE_WIDTH}×{config.DEFAULT_CAPTURE_HEIGHT}")
-        print(f"  3. Gemini AI analysis with transcript context")
-        print("  4. Voice-over response (speak the AI response)")
+        print("\n🎤 Always listening for voice input")
+        print("📌 New voice cancels current workflow and starts fresh")
+        print("⏹️  Press Ctrl+C to stop\n")
 
-        confirm = input("\nProceed? [y/N]: ").strip().lower()
-        if confirm != 'y':
+        if not self.voice_recognizer:
+            print("❌ Voice recognition unavailable")
             return
 
-        # Clear previous timing
-        self.workflow_times.clear()
+        voice_queue = queue.Queue()
+        stop_flag = False
 
-        # Track overall workflow time
-        workflow_start = time.perf_counter()
-
-        voice_transcript = ""
-        if self.voice_recognizer:
-            print("\n" + "-" * 50)
-            print("🎙️ VOICE TRANSCRIPTION (AUTO)")
-            print("-" * 50)
-            voice_success = self.workflow_voice_recognition(auto_mode=False)
-            if voice_success:
+        # Background listener - continuously captures voice
+        def voice_listener():
+            nonlocal stop_flag
+            while not stop_flag:
                 try:
-                    voice_transcript = self.voice_recognizer.get_full_transcript().strip()
+                    self.workflow_voice_recognition(auto_mode=False)
+                    transcript = self.voice_recognizer.get_full_transcript().strip()
+                    if transcript:
+                        voice_queue.put(transcript)
                 except Exception:
-                    voice_transcript = ""
-            if not voice_transcript:
-                print("\nℹ️ Voice transcription empty or skipped")
-        else:
-            print("\n⚠️ Voice recognition unavailable - skipping voice step")
+                    pass
 
-        # Step 2: Capture and get WebP bytes
-        _, webp_data = self.workflow_capture_parallel(auto_mode=True)
-        if not webp_data:
-            print("\n❌ Workflow stopped: capture failed")
-            return
+        listener = threading.Thread(target=voice_listener, daemon=True)
+        listener.start()
 
-        print(f"\n⚡ Running parallel operations...")
-        print("   • Saving image to disk")
-        print("   • Sending to Gemini AI")
+        print("Listening...\n")
 
-        # Step 3: Run save in background, Gemini in foreground for proper streaming
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            # Submit save task to background
-            save_future = executor.submit(save_webp_to_file, webp_data, self.capture_dir)
+        # Main loop - process voice inputs as they arrive
+        try:
+            while not stop_flag:
+                try:
+                    # Get voice input (100ms timeout for responsiveness)
+                    voice = voice_queue.get(timeout=0.1)
 
-            # Run Gemini analysis in main thread for proper streaming output
-            # Use assistant request which includes the persona
-            gemini_result = self._run_assistant_analysis_on_bytes(
-                webp_data,
-                voice_transcript
-            )
+                    # Process this voice input
+                    self.workflow_times.clear()
+                    start = time.perf_counter()
 
-            # Wait for save to complete
-            save_result = save_future.result()
+                    # Capture and analyze
+                    _, webp = self.workflow_capture_parallel(auto_mode=True)
+                    if not webp:
+                        continue
 
-        # Update last_capture_path for compatibility
-        if save_result:
-            self.last_capture_path = save_result
-            print(f"\n✅ Image saved: {save_result.name}")
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+                        save_task = ex.submit(save_webp_to_file, webp, self.capture_dir)
+                        result = self._run_assistant_analysis_on_bytes(webp, voice)
+                        save_task.result()
 
-        # Display the Gemini response if not streaming
-        if gemini_result and not config.GEMINI_STREAM:
-            print("\n📝 Gemini Response:")
-            print("-" * 50)
-            print(gemini_result)
+                    # Speak and report
+                    if result:
+                        self._speak_gemini_response(result)
+                        elapsed = time.perf_counter() - start
+                        self.display_workflow_report(elapsed, True, voice_transcript=voice)
 
-        # Step 4: Speak the Gemini response as final step
-        voice_over_success = False
-        if gemini_result:
-            print("\n")  # Spacing
-            voice_over_success = self._speak_gemini_response(gemini_result)
+                except queue.Empty:
+                    pass
 
-        # Calculate total workflow time
-        total_workflow_time = time.perf_counter() - workflow_start
-
-        # Display timing report
-        success = gemini_result is not None and voice_over_success
-        self.display_workflow_report(total_workflow_time, success, voice_transcript=voice_transcript)
+        except KeyboardInterrupt:
+            stop_flag = True
+            print("\n✋ Stopping...\n")
+            listener.join(timeout=1)
 
     def _run_gemini_analysis_on_bytes(self, webp_data: bytes, prompt: str) -> Optional[str]:
         """
