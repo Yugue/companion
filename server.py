@@ -961,19 +961,16 @@ class WorkflowServer:
         print("   • Saving image to disk")
         print("   • Sending to Gemini AI")
 
-        prompt = config.DEFAULT_GEMINI_PROMPT.strip()
-        if voice_transcript:
-            prompt = f"{prompt}\n\nVoice transcript:\n{voice_transcript}"
-
         # Step 3: Run save in background, Gemini in foreground for proper streaming
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
             # Submit save task to background
             save_future = executor.submit(save_webp_to_file, webp_data, self.capture_dir)
 
             # Run Gemini analysis in main thread for proper streaming output
-            gemini_result = self._run_gemini_analysis_on_bytes(
+            # Use assistant request which includes the persona
+            gemini_result = self._run_assistant_analysis_on_bytes(
                 webp_data,
-                prompt
+                voice_transcript
             )
 
             # Wait for save to complete
@@ -1055,6 +1052,61 @@ class WorkflowServer:
                 # Show time to first token if streaming
                 if config.GEMINI_STREAM and total_time > 0.5:
                     print(f"   First token: ~200-400ms (ultra-fast)")
+
+                return result
+            else:
+                print("\n❌ Analysis failed - no response received")
+                return None
+
+        except Exception as e:
+            print(f"\n❌ Error: {e}")
+            return None
+
+    def _run_assistant_analysis_on_bytes(self, webp_data: bytes, user_text: str) -> Optional[str]:
+        """
+        Run Gemini analysis with assistant persona.
+        Uses analyze_assistant_request for charming female assistant responses.
+        """
+        print("\n" + "-" * 50)
+        print("⚡ GEMINI AI ANALYSIS (ASSISTANT MODE)")
+        print("-" * 50)
+
+        # Check API key
+        if not self.check_gemini_setup():
+            return None
+
+        print(f"\n🔍 User: '{user_text if user_text else 'What do you see on screen?'}'")
+        print(f"   Model: {config.ASSISTANT_MODEL_ID}")
+        print(f"   Persona: Charming female on-screen assistant")
+        print("-" * 50)
+        print()  # Add spacing before response
+
+        # Start timing
+        start_time = time.perf_counter()
+
+        try:
+            # Stream the response
+            print("📡 Streaming response:")
+            print("=" * 50)
+
+            # Use assistant with persona
+            result = analyze_assistant_request(
+                image_bytes=webp_data,
+                user_text=user_text if user_text else "What do you see on my screen? Describe it briefly.",
+                model=config.ASSISTANT_MODEL_ID,
+                stream=True
+            )
+
+            # Calculate total time
+            total_time = time.perf_counter() - start_time
+
+            # Store timing for reporting
+            self.workflow_times['gemini'] = total_time
+
+            if result:
+                print("\n" + "=" * 50)  # End marker for streamed response
+                print(f"\n✅ Analysis complete")
+                print(f"   Response time: {total_time:.2f}s")
 
                 return result
             else:
