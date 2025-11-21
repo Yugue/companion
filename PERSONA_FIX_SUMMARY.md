@@ -97,6 +97,12 @@ Persona Score: 100%
 
 ## Files Modified
 - `vision/gemini.py` - Fixed model creation and prompt building (lines 122-257)
+- `server.py` - Updated automatic workflow to use assistant persona (lines 971-1122)
+
+## Additional Fix: Automatic Workflow
+The automatic workflow was calling the wrong Gemini function. Updated to call `analyze_assistant_request()` instead of generic `analyze_webp_bytes()`.
+- Added new method: `_run_assistant_analysis_on_bytes()`
+- Automatic workflow now includes the persona in all responses
 
 ## Result
 The assistant persona is now **fully applied** to all Gemini responses. Responses include:
