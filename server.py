@@ -9,6 +9,7 @@ import os
 import subprocess
 import hashlib
 import threading
+import io
 from pathlib import Path
 from typing import Optional, Tuple
 import concurrent.futures
@@ -40,179 +41,172 @@ class WorkflowServer:
         self.voice_over_engine = None
 
     def check_prerequisites(self) -> bool:
-        """Run all prerequisite checks and pre-warm systems"""
-        print("\n" + "=" * 60)
-        print("🔍 RUNNING PREREQUISITES CHECK")
-        print("=" * 60)
+        """Run all prerequisite checks with a live-updating status table."""
+        requirements = [
+            {
+                "id": 1,
+                "name": "Screen recording permission",
+                "required": True,
+                "runner": self.check_screen_permission,
+            },
+            {
+                "id": 2,
+                "name": "Gemini API configuration",
+                "required": False,
+                "runner": self.check_gemini_setup,
+            },
+            {
+                "id": 3,
+                "name": "Voice recognition (microphone)",
+                "required": False,
+                "runner": self.check_microphone_permission,
+            },
+            {
+                "id": 4,
+                "name": "Audio output availability",
+                "required": False,
+                "runner": self.check_audio_output_available,
+            },
+            {
+                "id": 5,
+                "name": "Voice-over assets & warm-up",
+                "required": False,
+                "runner": self._prepare_voice_over,
+            },
+            {
+                "id": 6,
+                "name": "System warm-up",
+                "required": False,
+                "runner": self.warm_up_system,
+            },
+        ]
 
-        # 1. Check screen recording permission (required)
-        if not self.check_screen_permission():
+        status_map = {req["id"]: "⏳ Pending" for req in requirements}
+
+        def run_and_capture(func):
+            buffer = io.StringIO()
+            original_stdout = sys.stdout
+            sys.stdout = buffer
+            success = False
+            try:
+                result = func()
+                success = bool(result) if result is not None else True
+            except Exception as exc:
+                buffer.write(f"\n❌ Exception: {exc}")
+                success = False
+            finally:
+                sys.stdout = original_stdout
+            output = buffer.getvalue().strip()
+            return success, output
+
+        # Run all checks silently
+        print("\n🔍 Checking prerequisites...")
+        has_failure = False
+        failed_req = None
+
+        for req in requirements:
+            success, output = run_and_capture(req["runner"])
+
+            if success:
+                status_map[req["id"]] = "✅ Ready"
+            else:
+                status_map[req["id"]] = "❌ Failed"
+                if req["required"]:
+                    has_failure = True
+                    failed_req = req
+                    break
+
+        # Display the final table with results
+        print()
+        print("=" * 70)
+        print("🔍 PREREQUISITES CHECK")
+        print("=" * 70)
+        print("┌────┬────────────────────────────────────────────┬──────────────┐")
+        print("│ #  │ Requirement                                │ Status       │")
+        print("├────┼────────────────────────────────────────────┼──────────────┤")
+        for req in requirements:
+            status = status_map[req["id"]]
+            print(f"│ {req['id']:<2} │ {req['name']:<42} │ {status:<12} │")
+        print("└────┴────────────────────────────────────────────┴──────────────┘")
+
+        # Handle failure
+        if has_failure:
+            print(f"\n❌ {failed_req['name']} failed")
+            print("\n❌ Prerequisites not met. Please fix the issue and restart.")
             return False
-
-        # 2. Check Gemini API key (optional but recommended)
-        self.check_gemini_setup()
-
-        # 3. Check microphone permission (optional for voice recognition)
-        self.check_microphone_permission()
-
-        # 4. Check speaker permission / output availability (optional for voice-over)
-        self.check_audio_output_available()
-
-        # 5. Ensure voice-over assets exist and warm up for instant playback
-        self.ensure_piper_installation()
-        self.warm_up_voice_over()
-
-        # 6. Pre-warm both systems for instant response
-        # This eliminates all initialization latency during workflows
-        self.warm_up_system()
 
         print("\n✅ Prerequisites complete - systems ready for instant use")
         return True
 
     def check_screen_permission(self) -> bool:
         """Check screen recording permission"""
-        print("\n📸 Checking screen recording permission...")
         try:
             result = capture_fullscreen_once(
                 width=100, height=100,
                 timeout_sec=config.CAPTURE_TIMEOUT_SEC, use_cache=False
             )
             if result:
-                print("   ✅ Screen recording permission granted")
                 self.permission_granted = True
                 return True
-        except PermissionError:
-            print("   ❌ Screen recording permission denied")
-            print("\n   To grant permission:")
-            print("   1. Open System Settings")
-            print("   2. Go to Privacy & Security → Screen Recording")
-            print("   3. Enable permission for Terminal/IDE")
-            print("   4. Restart this application")
+        except (PermissionError, Exception):
             return False
-        except Exception as e:
-            print(f"   ⚠️ Error: {e}")
-            return False
+        return False
 
     def check_gemini_setup(self) -> bool:
         """Check if Gemini API is configured"""
-        print("\n🤖 Checking Gemini API configuration...")
         api_key = os.getenv("GEMINI_API_KEY", "")
-        if api_key and api_key != "your_gemini_api_key_here":
-            print("   ✅ Gemini API key configured")
-            return True
-        else:
-            print("   ⚠️ Gemini API key not configured")
-            print("   Add GEMINI_API_KEY to .env file for AI analysis")
-            return False
+        return bool(api_key and api_key != "your_gemini_api_key_here")
 
     def check_microphone_permission(self) -> bool:
         """Check microphone permission and setup voice recognition"""
-        print("\n🎤 Checking microphone and voice recognition...")
-
-        # Check if pyaudio is available
         if not PYAUDIO_AVAILABLE:
-            print("   ⚠️ PyAudio not installed (voice recognition disabled)")
-            print("   To enable: pip install pyaudio")
             return False
 
-        # Check if whisper model exists
         try:
             self.voice_recognizer = StreamingRecognizer(model_size=config.WHISPER_MODEL_SIZE)
-            print(f"   ✅ Voice recognition ready (model: {config.WHISPER_MODEL_SIZE})")
-            print("   ℹ️  Microphone permission will be requested on first use")
             return True
-        except FileNotFoundError as e:
-            print(f"   ⚠️ Whisper model not found: {e}")
-            print("   Run: audio/setup_whisper.sh to install models")
-            return False
-        except Exception as e:
-            print(f"   ⚠️ Voice recognition setup failed: {e}")
+        except (FileNotFoundError, Exception):
             return False
 
     def check_audio_output_available(self) -> bool:
         """Check if system audio output is available (for voice-over)."""
-        print("\n🔊 Checking audio output availability...")
         try:
-            result = subprocess.run(
+            subprocess.run(
                 ["osascript", "-e", "output muted of (get volume settings)"],
                 capture_output=True,
                 text=True,
                 timeout=2,
                 check=True,
             )
-            muted = result.stdout.strip().lower() == "true"
-
-            volume_result = subprocess.run(
-                ["osascript", "-e", "output volume of (get volume settings)"],
-                capture_output=True,
-                text=True,
-                timeout=2,
-                check=True,
-            )
-            volume = int(volume_result.stdout.strip() or "0")
-
-            if muted or volume == 0:
-                print("   ⚠️ Output muted or volume set to zero.")
-                print("   Voice-over will still run but audio may be inaudible.")
-            else:
-                print("   ✅ Audio output ready")
-
             return True
-        except Exception as exc:
-            print(f"   ⚠️ Unable to verify audio output: {exc}")
+        except Exception:
             return False
 
     def warm_up_system(self):
         """Warm up both capture system and Gemini API for zero latency during workflows"""
         if not config.WARM_UP_ON_START:
-            return
+            return True
 
-        print("\n🚀 Pre-warming systems for instant response...")
-
-        # Track overall warm-up time
-        total_start = time.perf_counter()
         success_count = 0
 
         # 1. Warm up capture system
         try:
-            start = time.perf_counter()
             prewarm_capture_system()
-            elapsed = (time.perf_counter() - start) * 1000
-
-            if elapsed < 50:
-                print(f"   ⚡ Capture system ready ({elapsed:.1f}ms)")
-            else:
-                print(f"   ✅ Capture system ready ({elapsed:.1f}ms)")
             success_count += 1
-        except Exception as e:
-            print(f"   ⚠️ Capture warm-up failed: {e}")
+        except Exception:
+            pass
 
         # 2. Warm up Gemini API (only if API key is configured)
         api_key = os.getenv("GEMINI_API_KEY", "")
         if api_key and api_key != "your_gemini_api_key_here":
             try:
-                start = time.perf_counter()
                 prewarm()
-                elapsed = (time.perf_counter() - start) * 1000
-
-                if elapsed < 50:
-                    print(f"   ⚡ Gemini API ready ({elapsed:.1f}ms)")
-                else:
-                    print(f"   ✅ Gemini API ready ({elapsed:.1f}ms)")
                 success_count += 1
-            except Exception as e:
-                print(f"   ⚠️ Gemini warm-up failed: {e}")
-        else:
-            print("   ℹ️  Gemini pre-warm skipped (no API key)")
+            except Exception:
+                pass
 
-        # Summary
-        total_elapsed = (time.perf_counter() - total_start) * 1000
-        if success_count == 2:
-            print(f"\n   ✨ All systems pre-warmed in {total_elapsed:.1f}ms")
-        elif success_count == 1:
-            print(f"\n   ⚠️ Partial pre-warm complete in {total_elapsed:.1f}ms")
-        else:
-            print(f"\n   ❌ Pre-warming failed")
+        # Return True if at least one system warmed up successfully
+        return success_count > 0
 
     # ========== WORKFLOW FUNCTIONS ==========
 
@@ -700,12 +694,9 @@ class WorkflowServer:
         if not engine:
             return False
         try:
-            print("   🎧 Pre-warming voice over...")
             engine.warm_up()
-            print("   ✅ Voice-over ready")
             return True
-        except Exception as exc:
-            print(f"   ⚠️ Voice-over warm-up failed: {exc}")
+        except Exception:
             return False
 
     def ensure_piper_installation(self):
@@ -728,14 +719,12 @@ class WorkflowServer:
             return
 
         if model_path.exists() and not model_valid:
-            print("   ⚠️ Existing Piper model is invalid. Re-downloading...")
             model_path.unlink(missing_ok=True)
 
         model_path.parent.mkdir(parents=True, exist_ok=True)
 
         # Download model file if needed
         if not model_path.exists():
-            print(f"   ⬇️ Downloading Piper model to {model_path} ...")
             temp_path = model_path.with_suffix(".download")
             temp_path.unlink(missing_ok=True)
 
@@ -748,24 +737,18 @@ class WorkflowServer:
                 request = urllib.request.Request(url, headers={"User-Agent": "piper-downloader"})
                 with urllib.request.urlopen(request, context=self._urllib_ssl_context()) as resp, temp_path.open("wb") as out_file:
                     shutil.copyfileobj(resp, out_file)
-            except Exception as exc:
-                print(f"   ❌ Failed to download Piper model: {exc}")
-                if "CERTIFICATE_VERIFY_FAILED" in str(exc):
-                    print("   💡 Hugging Face downloads require system certificates.")
-                    print("   On macOS, run: /Applications/Python\\ 3.11/Install\\ Certificates.command")
+            except Exception:
                 temp_path.unlink(missing_ok=True)
                 return
 
             temp_path.replace(model_path)
 
             if not self._is_valid_piper_model(model_path, expected_md5):
-                print("   ❌ Piper model verification failed after download.")
                 model_path.unlink(missing_ok=True)
                 return
 
         # Download config file if needed
         if not config_path.exists():
-            print(f"   ⬇️ Downloading Piper config to {config_path} ...")
             temp_config = config_path.with_suffix(".download")
             temp_config.unlink(missing_ok=True)
 
@@ -778,14 +761,11 @@ class WorkflowServer:
                 request = urllib.request.Request(url, headers={"User-Agent": "piper-downloader"})
                 with urllib.request.urlopen(request, context=self._urllib_ssl_context()) as resp, temp_config.open("wb") as out_file:
                     shutil.copyfileobj(resp, out_file)
-            except Exception as exc:
-                print(f"   ❌ Failed to download Piper config: {exc}")
+            except Exception:
                 temp_config.unlink(missing_ok=True)
                 return
 
             temp_config.replace(config_path)
-
-        print("   ✅ Piper model ready")
 
     def _md5_file(self, path: Path) -> str:
         hasher = hashlib.md5()
@@ -920,6 +900,14 @@ class WorkflowServer:
             return self.voice_recognizer.get_full_transcript().strip()
         except Exception:
             return ""
+
+    def _prepare_voice_over(self) -> bool:
+        """Ensure voice-over assets exist and warm up for instant playback."""
+        try:
+            self.ensure_piper_installation()
+            return self.warm_up_voice_over()
+        except Exception:
+            return False
 
     def mode_automatic(self):
         """Continuous automatic workflow - sequential processing"""
