@@ -876,18 +876,11 @@ class WorkflowServer:
         Returns:
             Tuple of (filepath, webp_data) or (None, None) on failure
         """
-        print("\n" + "-" * 50)
-        print("📸 SCREEN CAPTURE WORKFLOW")
-        print("-" * 50)
-
         # Use defaults from config for automatic mode
         width = config.DEFAULT_CAPTURE_WIDTH
         height = config.DEFAULT_CAPTURE_HEIGHT
-        name = config.DEFAULT_CAPTURE_NAME
-        print(f"\n📐 Using default resolution: {width}×{height} ({name})")
 
         # Capture
-        print(f"\n📷 Capturing {name}...")
         start = time.perf_counter()
 
         if width and height:
@@ -903,87 +896,95 @@ class WorkflowServer:
         capture_time = (time.perf_counter() - start) * 1000
 
         if webp_data:
-            print(f"\n✅ Capture successful!")
-            print(f"   Time: {capture_time:.1f}ms")
-            print(f"   Size: {len(webp_data)/1024:.1f} KB")
-
             # Store timing for reporting
             self.workflow_times['capture'] = capture_time / 1000  # Convert to seconds
-
             return None, webp_data  # Return path will be set after saving
         else:
-            print("❌ Capture failed")
             return None, None
 
-    def mode_automatic(self):
-        """Continuous automatic workflow - always listening for voice"""
-        import queue
+    def _capture_voice_simple(self) -> str:
+        """Capture a single voice command using the standard workflow."""
+        if not self.voice_recognizer:
+            return ""
 
+        # Reset transcript buffers if available
+        if hasattr(self.voice_recognizer, "transcript_buffer"):
+            self.voice_recognizer.transcript_buffer = []
+        if hasattr(self.voice_recognizer, "stream") and hasattr(self.voice_recognizer.stream, "full_transcript"):
+            self.voice_recognizer.stream.full_transcript = []
+
+        # Run the existing workflow so the user sees live transcription
+        self.workflow_voice_recognition(auto_mode=False)
+
+        try:
+            return self.voice_recognizer.get_full_transcript().strip()
+        except Exception:
+            return ""
+
+    def mode_automatic(self):
+        """Continuous automatic workflow - sequential processing"""
         print("\n" + "=" * 60)
         print("🚀 CONTINUOUS AUTOMATIC WORKFLOW")
         print("=" * 60)
-        print("\n🎤 Always listening for voice input")
-        print("📌 New voice cancels current workflow and starts fresh")
+        print("\n🔄 Sequential workflow: Voice → Capture → Analyze → Speak → Repeat")
         print("⏹️  Press Ctrl+C to stop\n")
 
         if not self.voice_recognizer:
             print("❌ Voice recognition unavailable")
             return
 
-        voice_queue = queue.Queue()
-        stop_flag = False
-
-        # Background listener - continuously captures voice
-        def voice_listener():
-            nonlocal stop_flag
-            while not stop_flag:
-                try:
-                    self.workflow_voice_recognition(auto_mode=False)
-                    transcript = self.voice_recognizer.get_full_transcript().strip()
-                    if transcript:
-                        voice_queue.put(transcript)
-                except Exception:
-                    pass
-
-        listener = threading.Thread(target=voice_listener, daemon=True)
-        listener.start()
-
-        print("Listening...\n")
-
-        # Main loop - process voice inputs as they arrive
+        workflow_count = 0
+        
         try:
-            while not stop_flag:
-                try:
-                    # Get voice input (100ms timeout for responsiveness)
-                    voice = voice_queue.get(timeout=0.1)
+            while True:
+                workflow_count += 1
+                print(f"\n{'='*60}")
+                print(f"📍 Workflow #{workflow_count}")
+                print(f"{'='*60}")
+                
+                # Step 1: Voice Recognition
+                print("\n🎤 Listening for voice input...")
+                voice_transcript = self._capture_voice_simple()
+                
+                if not voice_transcript:
+                    print("⚠️ No voice input detected, listening again...")
+                    workflow_count -= 1  # Don't count empty attempts
+                    continue
+                
+                print(f"\n💬 Heard: '{voice_transcript}'")
 
-                    # Process this voice input
-                    self.workflow_times.clear()
-                    start = time.perf_counter()
+                # Start timing for full workflow
+                self.workflow_times.clear()
+                workflow_start = time.perf_counter()
 
-                    # Capture and analyze
-                    _, webp = self.workflow_capture_parallel(auto_mode=True)
-                    if not webp:
-                        continue
+                # Step 2: Screen Capture (silent)
+                _, webp = self.workflow_capture_parallel(auto_mode=True)
+                if not webp:
+                    print("❌ Screen capture failed")
+                    continue
 
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-                        save_task = ex.submit(save_webp_to_file, webp, self.capture_dir)
-                        result = self._run_assistant_analysis_on_bytes(webp, voice)
-                        save_task.result()
+                # Step 3: Analyze with AI (save screenshot in parallel)
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+                    save_task = ex.submit(save_webp_to_file, webp, self.capture_dir)
+                    result = self._run_assistant_analysis_on_bytes(webp, voice_transcript)
+                    save_task.result()
 
-                    # Speak and report
-                    if result:
-                        self._speak_gemini_response(result)
-                        elapsed = time.perf_counter() - start
-                        self.display_workflow_report(elapsed, True, voice_transcript=voice)
-
-                except queue.Empty:
-                    pass
+                # Step 4: Speak Response (silently)
+                if result:
+                    self._speak_gemini_response(result)
+                    
+                    # Display minimal summary
+                    elapsed = time.perf_counter() - workflow_start
+                    print(f"\n⏱️  Total time: {elapsed:.1f}s")
+                else:
+                    print("❌ AI analysis failed")
+                
+                print(f"\n✅ Workflow #{workflow_count} complete")
+                print("\n🔄 Ready for next workflow...")
 
         except KeyboardInterrupt:
-            stop_flag = True
-            print("\n✋ Stopping...\n")
-            listener.join(timeout=1)
+            print(f"\n\n✋ Stopped after {workflow_count} workflows")
+            print("👋 Goodbye!")
 
     def _run_gemini_analysis_on_bytes(self, webp_data: bytes, prompt: str) -> Optional[str]:
         """
@@ -1052,19 +1053,9 @@ class WorkflowServer:
         Run Gemini analysis with assistant persona.
         Uses analyze_assistant_request for charming female assistant responses.
         """
-        print("\n" + "-" * 50)
-        print("⚡ GEMINI AI ANALYSIS (ASSISTANT MODE)")
-        print("-" * 50)
-
         # Check API key
         if not self.check_gemini_setup():
             return None
-
-        print(f"\n🔍 User: '{user_text if user_text else 'What do you see on screen?'}'")
-        print(f"   Model: {config.ASSISTANT_MODEL_ID}")
-        print(f"   Persona: Charming female on-screen assistant")
-        print("-" * 50)
-        print()  # Add spacing before response
 
         # Start timing
         start_time = time.perf_counter()
@@ -1090,9 +1081,6 @@ class WorkflowServer:
 
             if result:
                 print("\n" + "=" * 50)  # End marker for streamed response
-                print(f"\n✅ Analysis complete")
-                print(f"   Response time: {total_time:.2f}s")
-
                 return result
             else:
                 print("\n❌ Analysis failed - no response received")
@@ -1110,7 +1098,6 @@ class WorkflowServer:
         import time
 
         if not response_text or not response_text.strip():
-            print("\n⚠️ No response text to speak")
             return False
 
         # Get voice-over engine
@@ -1119,10 +1106,6 @@ class WorkflowServer:
             print("\n⚠️ Voice-over unavailable")
             return False
 
-        print("\n" + "-" * 50)
-        print("🎤 VOICE-OVER RESPONSE")
-        print("-" * 50)
-
         # Start timing voice-over
         voice_start = time.perf_counter()
 
@@ -1130,11 +1113,7 @@ class WorkflowServer:
             # Split into sentences for natural speaking
             sentences = [s.strip() for s in response_text.split('.') if s.strip()]
             if not sentences:
-                print("\n⚠️ No sentences to speak")
                 return False
-
-            print(f"\n📝 Speaking {len(sentences)} sentence(s)...")
-            print("-" * 50)
 
             # Speak each sentence
             for sentence in sentences:
@@ -1143,15 +1122,13 @@ class WorkflowServer:
                 try:
                     engine._synthesize_and_play(full_sentence)
                 except Exception as error:
-                    print(f"⚠️ Sentence skipped: {error}")
+                    # Silently skip problematic sentences
                     continue
 
             # Calculate and store voice-over time
             voice_time = time.perf_counter() - voice_start
             self.workflow_times['voice_over'] = voice_time
 
-            print("\n" + "-" * 50)
-            print("✅ Voice-over complete")
             return True
 
         except Exception as e:
