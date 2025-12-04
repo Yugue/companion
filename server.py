@@ -8,7 +8,6 @@ import time
 import os
 import subprocess
 import hashlib
-import threading
 import io
 from pathlib import Path
 from typing import Optional, Tuple
@@ -17,7 +16,7 @@ import concurrent.futures
 # Add current directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent))
 
-from capture.mac_screencap_once import capture_fullscreen_once, prewarm_capture_system, save_webp_to_file
+from capture.mac_screencap_once import capture_fullscreen_once, prewarm_capture_system, save_webp_to_file, BackgroundCaptureLoop
 from vision.gemini import (
     analyze_latest_capture_inline_sync,
     analyze_webp_bytes,
@@ -39,6 +38,7 @@ class WorkflowServer:
         self.workflow_times = {}  # Store timing for workflow steps
         self.voice_recognizer = None  # Will be initialized if microphone available
         self.voice_over_engine = None
+        self.background_capture = None  # Background capture loop for automatic workflow
 
     def check_prerequisites(self) -> bool:
         """Run all prerequisite checks with a live-updating status table."""
@@ -801,6 +801,13 @@ class WorkflowServer:
 
     def shutdown(self):
         """Release long-lived resources quietly."""
+        # Stop background capture if running
+        if self.background_capture:
+            try:
+                self.background_capture.stop()
+            except Exception:
+                pass
+
         if self.voice_recognizer and hasattr(self.voice_recognizer, "shutdown"):
             try:
                 self.voice_recognizer.shutdown()
@@ -950,7 +957,7 @@ class WorkflowServer:
             return False
 
     def mode_automatic(self):
-        """Continuous automatic workflow - sequential processing"""
+        """Continuous automatic workflow - sequential processing with background capture"""
         print("\n" + "=" * 60)
         print("🚀 CONTINUOUS AUTOMATIC WORKFLOW")
         print("=" * 60)
@@ -959,6 +966,14 @@ class WorkflowServer:
         if not self.voice_recognizer:
             print("❌ Voice recognition unavailable")
             return
+
+        # Initialize background capture loop
+        capture_interval = getattr(config, 'BACKGROUND_CAPTURE_INTERVAL_MS', 300)
+        self.background_capture = BackgroundCaptureLoop(
+            width=config.DEFAULT_CAPTURE_WIDTH,
+            height=config.DEFAULT_CAPTURE_HEIGHT,
+            interval_ms=capture_interval
+        )
 
         workflow_count = 0
 
@@ -969,12 +984,17 @@ class WorkflowServer:
                 print(f"Workflow #{workflow_count}")
                 print(f"{'='*60}\n")
 
+                # Start background capture when user starts talking
+                self.background_capture.start()
+
                 # Step 1: Voice Recognition (with live transcription)
+                # Background capture runs during this time
                 voice_transcript, voice_time = self._capture_voice_silent()
 
                 if not voice_transcript:
                     print("⚠️  No voice input detected, listening again...\n")
                     workflow_count -= 1
+                    # Keep background capture running for next attempt
                     continue
 
                 print(f"✓ Transcribed: \"{voice_transcript}\"\n")
@@ -982,10 +1002,25 @@ class WorkflowServer:
                 # Start timing for remaining steps
                 workflow_start = time.perf_counter()
 
-                # Step 2: Screen Capture (silent)
+                # Step 2: Get cached screenshot (or capture fresh if stale)
                 capture_start = time.perf_counter()
-                _, webp = self.workflow_capture_parallel(auto_mode=True)
-                capture_time = time.perf_counter() - capture_start
+
+                # Try to get cached screenshot (max 500ms old)
+                max_age_ms = getattr(config, 'BACKGROUND_CAPTURE_MAX_AGE_MS', 500)
+                webp = self.background_capture.get_latest_if_fresh(max_age_ms=max_age_ms)
+
+                if webp:
+                    # Use cached screenshot - saved ~100-300ms!
+                    capture_time = time.perf_counter() - capture_start
+                    cache_age = self.background_capture.last_capture_age_ms
+                else:
+                    # Fallback: capture fresh if cached is stale
+                    _, webp = self.workflow_capture_parallel(auto_mode=True)
+                    capture_time = time.perf_counter() - capture_start
+                    cache_age = None
+
+                # Stop background capture until next workflow
+                self.background_capture.stop()
 
                 if not webp:
                     print("❌ Screen capture failed\n")
@@ -1018,7 +1053,10 @@ class WorkflowServer:
                 print(f"{'Step':<30} {'Time (s)':<15} {'%':<10}")
                 print("─" * 60)
                 print(f"{'1. Voice Recognition':<30} {voice_time:<15.2f} {voice_time/total_time*100:<10.1f}")
-                print(f"{'2. Screen Capture':<30} {capture_time:<15.2f} {capture_time/total_time*100:<10.1f}")
+                capture_label = "2. Screen Capture"
+                if cache_age is not None:
+                    capture_label += f" (cached {cache_age:.0f}ms)"
+                print(f"{capture_label:<30} {capture_time:<15.2f} {capture_time/total_time*100:<10.1f}")
                 print(f"{'3. AI Analysis':<30} {analysis_time:<15.2f} {analysis_time/total_time*100:<10.1f}")
                 print(f"{'4. Voice Response':<30} {voice_over_time:<15.2f} {voice_over_time/total_time*100:<10.1f}")
                 print("─" * 60)
@@ -1026,6 +1064,9 @@ class WorkflowServer:
                 print("─" * 60)
 
         except KeyboardInterrupt:
+            # Ensure background capture is stopped
+            if self.background_capture:
+                self.background_capture.stop()
             print(f"\n\n✋ Stopped after {workflow_count} workflows")
             print("👋 Goodbye!")
 

@@ -90,6 +90,16 @@ ASSISTANT_GENERATION_CONFIG = {
 # Delay between automatic workflow steps (seconds)
 AUTO_WORKFLOW_DELAY = 0.0  # No delay for maximum speed in fast mode
 
+# ========== BACKGROUND CAPTURE SETTINGS ==========
+
+# Background capture interval in milliseconds (captures during voice recognition)
+# Lower = more up-to-date screenshot, but more CPU usage
+BACKGROUND_CAPTURE_INTERVAL_MS = 300  # Capture every 300ms during voice input
+
+# Maximum age in milliseconds for a cached screenshot to be considered fresh
+# If the cached screenshot is older than this, a fresh capture will be taken
+BACKGROUND_CAPTURE_MAX_AGE_MS = 500  # Accept screenshots up to 500ms old
+
 # ========== RESOLUTION PRESETS ==========
 
 RESOLUTION_PRESETS = {

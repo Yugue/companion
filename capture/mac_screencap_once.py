@@ -537,3 +537,117 @@ def prewarm_capture_system():
         capture_fullscreen_once(320, 240, timeout_sec=1.0)
     except:
         pass  # Ignore errors during pre-warm
+
+
+class BackgroundCaptureLoop:
+    """
+    Background capture loop that maintains a "last screen" snapshot.
+
+    Runs a low-rate capture loop in the background, keeping the latest
+    WebP screenshot in memory (already encoded, sized correctly).
+
+    When user finishes speaking, reuse the last screenshot instead of
+    re-capturing - saves ~100-300ms on the hot path.
+    """
+
+    def __init__(self, width: int = 1366, height: int = 768, interval_ms: int = 300):
+        """
+        Initialize background capture loop.
+
+        Args:
+            width: Capture width
+            height: Capture height
+            interval_ms: Capture interval in milliseconds (default 300ms)
+        """
+        self.width = width
+        self.height = height
+        self.interval_sec = interval_ms / 1000.0
+
+        self._running = False
+        self._thread: Optional[threading.Thread] = None
+        self._lock = threading.Lock()
+
+        # Latest captured data
+        self._last_webp: Optional[bytes] = None
+        self._last_capture_time: float = 0
+
+    def start(self):
+        """Start the background capture loop."""
+        if self._running:
+            return
+
+        self._running = True
+        self._thread = threading.Thread(target=self._capture_loop, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        """Stop the background capture loop."""
+        self._running = False
+        if self._thread:
+            self._thread.join(timeout=1.0)
+            self._thread = None
+
+    def _capture_loop(self):
+        """Internal capture loop running in background thread."""
+        while self._running:
+            try:
+                # Capture screenshot
+                webp_data = capture_fullscreen_once(
+                    width=self.width,
+                    height=self.height,
+                    save_to_file=False,
+                    timeout_sec=1.0
+                )
+
+                if webp_data:
+                    with self._lock:
+                        self._last_webp = webp_data
+                        self._last_capture_time = time.time()
+
+            except Exception:
+                # Silently ignore capture errors in background
+                pass
+
+            # Sleep for the interval
+            time.sleep(self.interval_sec)
+
+    def get_latest(self) -> Tuple[Optional[bytes], float]:
+        """
+        Get the latest captured screenshot.
+
+        Returns:
+            Tuple of (webp_bytes, capture_timestamp) or (None, 0) if no capture available
+        """
+        with self._lock:
+            return self._last_webp, self._last_capture_time
+
+    def get_latest_if_fresh(self, max_age_ms: int = 500) -> Optional[bytes]:
+        """
+        Get the latest screenshot if it's fresh enough.
+
+        Args:
+            max_age_ms: Maximum age in milliseconds for a screenshot to be considered fresh
+
+        Returns:
+            WebP bytes if fresh, None otherwise
+        """
+        with self._lock:
+            if self._last_webp is None:
+                return None
+
+            age_ms = (time.time() - self._last_capture_time) * 1000
+            if age_ms <= max_age_ms:
+                return self._last_webp
+            return None
+
+    def is_running(self) -> bool:
+        """Check if the capture loop is running."""
+        return self._running
+
+    @property
+    def last_capture_age_ms(self) -> float:
+        """Get the age of the last capture in milliseconds."""
+        with self._lock:
+            if self._last_capture_time == 0:
+                return float('inf')
+            return (time.time() - self._last_capture_time) * 1000
