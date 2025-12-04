@@ -905,18 +905,20 @@ class WorkflowServer:
         max_duration = 60
         silence_timeout = config.VAD_SILENCE_DURATION
         last_transcript_time = None
-        current_transcript = ""
+        current_streaming_text = ""  # Track the latest streaming text
+        finalized_text = ""  # Track finalized transcript
 
         def on_transcript(text: str, is_final: bool):
-            nonlocal last_transcript_time, current_transcript
+            nonlocal last_transcript_time, current_streaming_text, finalized_text
             if is_final and text and text.strip():
                 last_transcript_time = time.time()
-                current_transcript = text
+                finalized_text = text
             elif not is_final and text and text.startswith("💬"):
-                # Update transcript display in real-time
+                # Update transcript display in real-time and capture the text
                 transcript_text = text[2:].strip() if len(text) > 2 else ""
                 if transcript_text:
                     last_transcript_time = time.time()
+                    current_streaming_text = transcript_text  # Capture streaming text
                     print(f"\r💬 {transcript_text}", end="", flush=True)
 
         try:
@@ -942,11 +944,19 @@ class WorkflowServer:
             print()  # New line after transcription
             duration = time.perf_counter() - start_time
 
-            try:
-                full_transcript = self.voice_recognizer.get_full_transcript().strip()
-                return full_transcript, duration
-            except Exception:
-                return "", duration
+            # Use finalized text if available, otherwise use the latest streaming text
+            if finalized_text:
+                return finalized_text, duration
+            elif current_streaming_text:
+                # Use the captured streaming text as fallback
+                return current_streaming_text, duration
+            else:
+                # Last resort: try the recognizer's buffer
+                try:
+                    full_transcript = self.voice_recognizer.get_full_transcript().strip()
+                    return full_transcript, duration
+                except Exception:
+                    return "", duration
 
     def _prepare_voice_over(self) -> bool:
         """Ensure voice-over assets exist and warm up for instant playback."""

@@ -94,11 +94,11 @@ AUTO_WORKFLOW_DELAY = 0.0  # No delay for maximum speed in fast mode
 
 # Background capture interval in milliseconds (captures during voice recognition)
 # Lower = more up-to-date screenshot, but more CPU usage
-BACKGROUND_CAPTURE_INTERVAL_MS = 300  # Capture every 300ms during voice input
+BACKGROUND_CAPTURE_INTERVAL_MS = 100
 
 # Maximum age in milliseconds for a cached screenshot to be considered fresh
 # If the cached screenshot is older than this, a fresh capture will be taken
-BACKGROUND_CAPTURE_MAX_AGE_MS = 500  # Accept screenshots up to 500ms old
+BACKGROUND_CAPTURE_MAX_AGE_MS = 300
 
 # ========== RESOLUTION PRESETS ==========
 
@@ -139,7 +139,7 @@ VOICE_LANGUAGE = "en"
 VAD_ENERGY_THRESHOLD = 80  # Lower threshold for more sensitive detection
 
 # Silence duration to end sentence (seconds)
-VAD_SILENCE_DURATION = 2.0  # Two-second pause to finalize sentences
+VAD_SILENCE_DURATION = 0.5  # Short tail (300-400ms) for fast utterance detection
 
 # Minimum speech duration to process (seconds)
 MIN_SPEECH_DURATION = 0.5
