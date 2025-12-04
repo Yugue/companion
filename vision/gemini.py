@@ -120,14 +120,55 @@ def prewarm() -> bool:
         return False
 
 
-def build_assistant_contents(image_bytes: bytes, user_text: str) -> List[Dict]:
+def summarize_conversation(text: str, model: str = "gemini-2.5-flash-lite") -> Optional[str]:
     """
-    Build request contents with system prompt + few-shot examples + image.
+    Summarize conversation history into a compact context.
+    Used by ConversationMemory for async summarization.
+
+    Args:
+        text: Conversation text to summarize
+        model: Model to use for summarization
+
+    Returns:
+        Compact summary string or None on error
+    """
+    if not text or not text.strip():
+        return None
+
+    try:
+        gemini_model = get_or_create_model(model)
+
+        prompt = f"""Summarize this conversation in 1-2 short sentences. Focus on:
+- What the user was trying to do
+- Key information or decisions made
+
+Conversation:
+{text}
+
+Summary:"""
+
+        response = gemini_model.generate_content(
+            prompt,
+            request_options={"timeout": 10}
+        )
+
+        if response and response.text:
+            return response.text.strip()[:200]  # Cap at 200 chars
+        return None
+
+    except Exception:
+        return None
+
+
+def build_assistant_contents(image_bytes: bytes, user_text: str, memory_context: str = "") -> List[Dict]:
+    """
+    Build request contents with system prompt + memory + few-shot examples + image.
     The prompt is carefully structured to enforce the assistant persona and style.
 
     Args:
         image_bytes: WebP screenshot bytes
         user_text: User's voice transcription
+        memory_context: Optional conversation history context
 
     Returns:
         List of content parts for Gemini API
@@ -136,12 +177,16 @@ def build_assistant_contents(image_bytes: bytes, user_text: str) -> List[Dict]:
     system_prompt = getattr(app_config, "ASSISTANT_SYSTEM_PROMPT", "")
     fewshot_block = getattr(app_config, "ASSISTANT_FEWSHOT_BLOCK", "")
 
-    # Build complete prompt: system instruction + few-shot examples + user question
+    # Build complete prompt: system instruction + memory + few-shot examples + user question
     # Format the fewshot block with user's actual question
     formatted_fewshot = fewshot_block.format(user_text=user_text.strip())
 
     # Combine with clear separation for maximum clarity
-    text_prompt = f"{system_prompt}\n\n{formatted_fewshot}"
+    parts = [system_prompt]
+    if memory_context:
+        parts.append(memory_context)
+    parts.append(formatted_fewshot)
+    text_prompt = "\n\n".join(parts)
 
     # Encode image
     image_base64 = base64.b64encode(image_bytes).decode('ascii')
@@ -172,6 +217,7 @@ def analyze_assistant_request(
     model: str = None,
     stream: bool = True,
     on_sentence: callable = None,
+    memory_context: str = "",
 ) -> Optional[str]:
     """
     Analyze screen with on-screen assistant persona and system instruction.
@@ -185,6 +231,7 @@ def analyze_assistant_request(
         model: Model name (default: ASSISTANT_MODEL_ID from config)
         stream: Whether to stream response (for TTS integration)
         on_sentence: Callback(sentence) called when a complete sentence is ready for TTS
+        memory_context: Conversation history context from ConversationMemory
 
     Returns:
         The complete response text or None if error
@@ -212,8 +259,8 @@ def analyze_assistant_request(
         generation_config=assistant_config,
     )
 
-    # Build contents with few-shot examples
-    contents = build_assistant_contents(image_bytes, user_text)
+    # Build contents with few-shot examples and memory context
+    contents = build_assistant_contents(image_bytes, user_text, memory_context)
 
     # Check size limit
     if len(image_bytes) >= 20 * 1024 * 1024:

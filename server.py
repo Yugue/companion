@@ -23,10 +23,12 @@ from vision.gemini import (
     analyze_latest_capture_inline_sync,
     analyze_webp_bytes,
     analyze_assistant_request,
+    summarize_conversation,
     prewarm
 )
 from voice_recognition import StreamingRecognizer, PYAUDIO_AVAILABLE
 from voice_over import VoiceOverEngine
+from memory import ConversationMemory
 import config
 
 
@@ -41,6 +43,8 @@ class WorkflowServer:
         self.voice_recognizer = None  # Will be initialized if microphone available
         self.voice_over_engine = None
         self.background_capture = None  # Background capture loop for automatic workflow
+        # Conversation memory with async Gemini summarization
+        self.memory = ConversationMemory(summarizer_fn=summarize_conversation)
 
     def check_prerequisites(self) -> bool:
         """Run all prerequisite checks with a live-updating status table."""
@@ -1081,6 +1085,7 @@ class WorkflowServer:
         """
         Run Gemini analysis with streaming TTS - speak sentences as they arrive.
         This overlaps AI generation with TTS for minimum perceived latency.
+        Includes conversation memory for context.
         """
         # Check API key
         if not self.check_gemini_setup():
@@ -1088,6 +1093,9 @@ class WorkflowServer:
 
         # Get voice-over engine
         engine = self._get_voice_over_engine()
+
+        # Get memory context (doesn't block - just reads current state)
+        memory_context = self.memory.get_context()
 
         # Queue for TTS sentences
         tts_queue = queue.Queue()
@@ -1117,13 +1125,14 @@ class WorkflowServer:
             tts_thread = threading.Thread(target=tts_worker, daemon=True)
             tts_thread.start()
 
-            # Use assistant with persona - streams text and calls on_sentence for each complete sentence
+            # Use assistant with persona and memory context
             result = analyze_assistant_request(
                 image_bytes=webp_data,
                 user_text=user_text if user_text else "What do you see on my screen? Describe it briefly.",
                 model=config.ASSISTANT_MODEL_ID,
                 stream=True,
-                on_sentence=on_sentence if engine else None
+                on_sentence=on_sentence if engine else None,
+                memory_context=memory_context
             )
 
             # Signal TTS worker to finish
@@ -1131,6 +1140,10 @@ class WorkflowServer:
 
             # Wait for TTS to complete (with timeout)
             tts_thread.join(timeout=30)
+
+            # Add turn to memory (async summarization happens in background)
+            if result and user_text:
+                self.memory.add_turn(user_text, result)
 
             return result if result else None
 
