@@ -8,6 +8,8 @@ import time
 import os
 import subprocess
 import hashlib
+import threading
+import queue
 import io
 from pathlib import Path
 from typing import Optional, Tuple
@@ -1036,27 +1038,23 @@ class WorkflowServer:
                     print("❌ Screen capture failed\n")
                     continue
 
-                # Step 3: Analyze with AI (save screenshot in parallel)
-                print("🤖 Assistant:")
-                analysis_start = time.perf_counter()
+                # Step 3: Analyze with AI + Streaming TTS (speak while generating)
+                # Save screenshot in parallel while AI generates + speaks
+                print("🤖 Assistant: ", end="", flush=True)
+                response_start = time.perf_counter()
                 with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
                     save_task = ex.submit(save_webp_to_file, webp, self.capture_dir)
-                    result = self._run_assistant_analysis_silent(webp, voice_transcript)
+                    result = self._run_assistant_with_streaming_tts(webp, voice_transcript)
                     save_task.result()
-                analysis_time = time.perf_counter() - analysis_start
+                response_time = time.perf_counter() - response_start
 
                 if not result:
                     print("\n❌ AI analysis failed\n")
                     continue
 
-                # Step 4: Speak Response (silently)
-                voice_over_start = time.perf_counter()
-                self._speak_gemini_response(result)
-                voice_over_time = time.perf_counter() - voice_over_start
-
                 total_time = time.perf_counter() - workflow_start + voice_time
 
-                # Display timing table
+                # Display timing table (simplified - AI+TTS are now combined)
                 print("\n" + "─" * 60)
                 print("⏱️  Workflow Timing")
                 print("─" * 60)
@@ -1067,8 +1065,7 @@ class WorkflowServer:
                 if cache_age is not None:
                     capture_label += f" (cached {cache_age:.0f}ms)"
                 print(f"{capture_label:<30} {capture_time:<15.2f} {capture_time/total_time*100:<10.1f}")
-                print(f"{'3. AI Analysis':<30} {analysis_time:<15.2f} {analysis_time/total_time*100:<10.1f}")
-                print(f"{'4. Voice Response':<30} {voice_over_time:<15.2f} {voice_over_time/total_time*100:<10.1f}")
+                print(f"{'3. AI + Voice (streaming)':<30} {response_time:<15.2f} {response_time/total_time*100:<10.1f}")
                 print("─" * 60)
                 print(f"{'TOTAL':<30} {total_time:<15.2f} {'100.0':<10}")
                 print("─" * 60)
@@ -1079,6 +1076,67 @@ class WorkflowServer:
                 self.background_capture.stop()
             print(f"\n\n✋ Stopped after {workflow_count} workflows")
             print("👋 Goodbye!")
+
+    def _run_assistant_with_streaming_tts(self, webp_data: bytes, user_text: str) -> Optional[str]:
+        """
+        Run Gemini analysis with streaming TTS - speak sentences as they arrive.
+        This overlaps AI generation with TTS for minimum perceived latency.
+        """
+        # Check API key
+        if not self.check_gemini_setup():
+            return None
+
+        # Get voice-over engine
+        engine = self._get_voice_over_engine()
+
+        # Queue for TTS sentences
+        tts_queue = queue.Queue()
+        tts_done = threading.Event()
+
+        def tts_worker():
+            """Background thread to speak sentences as they arrive."""
+            while not tts_done.is_set() or not tts_queue.empty():
+                try:
+                    sentence = tts_queue.get(timeout=0.1)
+                    if engine and sentence:
+                        try:
+                            engine._synthesize_and_play(sentence)
+                        except Exception:
+                            pass  # Skip problematic sentences
+                    tts_queue.task_done()
+                except queue.Empty:
+                    continue
+
+        def on_sentence(sentence: str):
+            """Callback when a complete sentence is ready - queue it for TTS."""
+            if sentence and engine:
+                tts_queue.put(sentence)
+
+        try:
+            # Start TTS worker thread
+            tts_thread = threading.Thread(target=tts_worker, daemon=True)
+            tts_thread.start()
+
+            # Use assistant with persona - streams text and calls on_sentence for each complete sentence
+            result = analyze_assistant_request(
+                image_bytes=webp_data,
+                user_text=user_text if user_text else "What do you see on my screen? Describe it briefly.",
+                model=config.ASSISTANT_MODEL_ID,
+                stream=True,
+                on_sentence=on_sentence if engine else None
+            )
+
+            # Signal TTS worker to finish
+            tts_done.set()
+
+            # Wait for TTS to complete (with timeout)
+            tts_thread.join(timeout=30)
+
+            return result if result else None
+
+        except Exception:
+            tts_done.set()
+            return None
 
     def _run_assistant_analysis_silent(self, webp_data: bytes, user_text: str) -> Optional[str]:
         """
@@ -1097,7 +1155,6 @@ class WorkflowServer:
                 model=config.ASSISTANT_MODEL_ID,
                 stream=True
             )
-            print()  # Add newline after response
             return result if result else None
 
         except Exception:
@@ -1108,19 +1165,13 @@ class WorkflowServer:
         Speak Gemini response using voice-over.
         Called after Gemini analysis completes.
         """
-        import time
-
         if not response_text or not response_text.strip():
             return False
 
         # Get voice-over engine
         engine = self._get_voice_over_engine()
         if not engine:
-            print("\n⚠️ Voice-over unavailable")
             return False
-
-        # Start timing voice-over
-        voice_start = time.perf_counter()
 
         try:
             # Split into sentences for natural speaking
@@ -1134,18 +1185,12 @@ class WorkflowServer:
                 full_sentence = sentence + "." if not sentence.endswith(".") else sentence
                 try:
                     engine._synthesize_and_play(full_sentence)
-                except Exception as error:
-                    # Silently skip problematic sentences
+                except Exception:
                     continue
-
-            # Calculate and store voice-over time
-            voice_time = time.perf_counter() - voice_start
-            self.workflow_times['voice_over'] = voice_time
 
             return True
 
-        except Exception as e:
-            print(f"\n❌ Voice-over failed: {e}")
+        except Exception:
             return False
 
     def run(self):

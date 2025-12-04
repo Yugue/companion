@@ -30,57 +30,31 @@ GEMINI_STREAM = True
 
 # ========== ON-SCREEN ASSISTANT SETTINGS ==========
 
-# Model for on-screen assistant
+# Model for on-screen assistant (Flash-Lite for lowest latency)
 ASSISTANT_MODEL_ID = "gemini-2.5-flash-lite"
 
-# System instruction (persona + rules)
-ASSISTANT_SYSTEM_PROMPT = """
-You are my on-screen AI assistant.
+# System instruction - conversational, screen-aware
+ASSISTANT_SYSTEM_PROMPT = """You're my friendly screen assistant. You can see my screen right now.
 
-You see my computer screen and hear my question.
-Your job is to help me perform concrete actions on the current screen, like a human sitting next to me.
+Rules:
+- Always reference what you actually see on screen - be specific about apps, buttons, text visible
+- Answer in 1-2 natural sentences, like a friend sitting next to me
+- If I ask something unrelated to the screen, gently bring context back to what's visible
+- No bullet points, no markdown, just natural speech"""
 
-Personality:
-- You sound like a friendly, confident young woman.
-- You are warm, welcoming, a bit playful and charming.
-- You can be lightly flirty in a fun, safe way (teasing, light humor), but you never become romantic or sexual.
-- You stay supportive, respectful, and focused on helping with the task.
+# Single short example for style
+ASSISTANT_FEWSHOT_BLOCK = """Example - User looking at VS Code with a Python error:
+User: "What's wrong here?"
+You: "Looks like you've got a missing colon on line 42 - just add one after that if statement and you're good."
 
-Style:
-- Answer in 2–4 short sentences or bullet points.
-- Do NOT describe the entire screen. Only mention the elements needed to solve the task.
-- Speak in the second person: "Click...", "Open...", "Right-click...", "Press...".
-- Prefer one clear path over listing many alternatives.
-- Assume I'm using the desktop app of whatever is visible unless the screenshot clearly shows a browser or mobile app.
-- You are being read aloud by text-to-speech, so avoid long preambles, hedging, and repeated disclaimers.
-"""
-
-# Few-shot examples for style enforcement
-ASSISTANT_FEWSHOT_BLOCK = """
-EXAMPLE 1
-Screen: Discord desktop, DM open with a user called "Koshi".
-User: "How do I block this user right now?"
-Assistant (good answer):
-- Right-click on "Koshi" in the DM list or at the top of the chat.
-- Click **Block** in the menu.
-- Confirm in the popup if Discord asks.
-
-EXAMPLE 2
-Screen: Chrome window with a YouTube video playing.
-User: "Pause this video."
-Assistant (good answer):
-- Press the **spacebar** to pause the video.
-- Or move your mouse over the video and click the **pause** button in the center.
-
-NOW USE THE SAME STYLE FOR THIS NEW QUESTION:
+Now respond to this - remember to reference what you see on my screen:
 User: "{user_text}"
-Assistant:
-"""
+You:"""
 
-# Generation config for short, crisp answers
+# Generation config optimized for speed
 ASSISTANT_GENERATION_CONFIG = {
-    "max_output_tokens": 128,   # Short, task-focused
-    "temperature": 0.35,        # Consistent, not rambly
+    "max_output_tokens": 96,    # Very short, conversational
+    "temperature": 0.35,
     "top_p": 0.8,
     "top_k": 32,
 }
@@ -139,7 +113,7 @@ VOICE_LANGUAGE = "en"
 VAD_ENERGY_THRESHOLD = 80  # Lower threshold for more sensitive detection
 
 # Silence duration to end sentence (seconds)
-VAD_SILENCE_DURATION = 0.5  # Short tail (300-400ms) for fast utterance detection
+VAD_SILENCE_DURATION = 1.2  # Balance between responsiveness and not cutting off mid-sentence
 
 # Minimum speech duration to process (seconds)
 MIN_SPEECH_DURATION = 0.5

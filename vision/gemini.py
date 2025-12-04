@@ -23,7 +23,8 @@ load_dotenv()
 
 # Constants
 SUPPORTED_MODELS = [
-    "gemini-2.5-flash-lite",  # Primary model - fastest
+    "gemini-2.5-flash-lite-preview-05-20",  # Latest preview - fastest TTFT
+    "gemini-2.5-flash-lite",  # Stable model
     "gemini-2.5-flash",       # Fallback model
 ]
 
@@ -170,6 +171,7 @@ def analyze_assistant_request(
     user_text: str,
     model: str = None,
     stream: bool = True,
+    on_sentence: callable = None,
 ) -> Optional[str]:
     """
     Analyze screen with on-screen assistant persona and system instruction.
@@ -182,6 +184,7 @@ def analyze_assistant_request(
         user_text: User's voice transcription
         model: Model name (default: ASSISTANT_MODEL_ID from config)
         stream: Whether to stream response (for TTS integration)
+        on_sentence: Callback(sentence) called when a complete sentence is ready for TTS
 
     Returns:
         The complete response text or None if error
@@ -189,14 +192,15 @@ def analyze_assistant_request(
     if model is None:
         model = getattr(app_config, "ASSISTANT_MODEL_ID", "gemini-2.5-flash-lite")
 
-    # Validate model
-    if model not in SUPPORTED_MODELS:
+    # Validate model - allow preview models
+    base_model = model.split("-preview")[0] if "-preview" in model else model
+    if model not in SUPPORTED_MODELS and base_model not in SUPPORTED_MODELS:
         print(f"Error: Unsupported model '{model}'. Use one of: {SUPPORTED_MODELS}", file=sys.stderr)
         return None
 
     # Get assistant generation config
     assistant_config = getattr(app_config, "ASSISTANT_GENERATION_CONFIG", {
-        "max_output_tokens": 128,
+        "max_output_tokens": 96,
         "temperature": 0.35,
         "top_p": 0.8,
         "top_k": 32,
@@ -233,10 +237,40 @@ def analyze_assistant_request(
             )
 
             chunks = []
+            sentence_buffer = ""
+            sentence_endings = ('.', '!', '?')
+
             for chunk in response:
                 if chunk.text:
                     print(chunk.text, end="", flush=True)
                     chunks.append(chunk.text)
+
+                    # Stream TTS: detect complete sentences
+                    if on_sentence:
+                        sentence_buffer += chunk.text
+
+                        # Check for sentence endings
+                        while any(end in sentence_buffer for end in sentence_endings):
+                            # Find the earliest sentence ending
+                            earliest_pos = len(sentence_buffer)
+                            for end in sentence_endings:
+                                pos = sentence_buffer.find(end)
+                                if pos != -1 and pos < earliest_pos:
+                                    earliest_pos = pos
+
+                            if earliest_pos < len(sentence_buffer):
+                                # Extract complete sentence (include the punctuation)
+                                sentence = sentence_buffer[:earliest_pos + 1].strip()
+                                sentence_buffer = sentence_buffer[earliest_pos + 1:].lstrip()
+
+                                if sentence:
+                                    on_sentence(sentence)
+                            else:
+                                break
+
+            # Handle any remaining text
+            if on_sentence and sentence_buffer.strip():
+                on_sentence(sentence_buffer.strip())
 
             if chunks:
                 print()
