@@ -18,7 +18,7 @@ import concurrent.futures
 # Add current directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent))
 
-from capture.mac_screencap_once import capture_fullscreen_once, prewarm_capture_system, save_webp_to_file, BackgroundCaptureLoop
+from capture.mac_screencap_once import capture_fullscreen_once, prewarm_capture_system, save_webp_to_file, cleanup_old_captures, BackgroundCaptureLoop
 from vision.gemini import (
     analyze_latest_capture_inline_sync,
     analyze_webp_bytes,
@@ -1043,13 +1043,16 @@ class WorkflowServer:
                     continue
 
                 # Step 3: Analyze with AI + Streaming TTS (speak while generating)
-                # Save screenshot in parallel while AI generates + speaks
+                # Save screenshot and cleanup old captures in parallel
                 print("🤖 Assistant: ", end="", flush=True)
                 response_start = time.perf_counter()
-                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+                keep_count = getattr(config, 'CAPTURE_KEEP_COUNT', 10)
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
                     save_task = ex.submit(save_webp_to_file, webp, self.capture_dir)
+                    cleanup_task = ex.submit(cleanup_old_captures, self.capture_dir, keep_count)
                     result = self._run_assistant_with_streaming_tts(webp, voice_transcript)
                     save_task.result()
+                    cleanup_task.result()
                 response_time = time.perf_counter() - response_start
 
                 if not result:

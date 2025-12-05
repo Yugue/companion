@@ -433,6 +433,43 @@ def save_webp_to_file(webp_data: bytes, capture_dir: Optional[Path] = None) -> P
     filepath.write_bytes(webp_data)
     return filepath
 
+
+def cleanup_old_captures(capture_dir: Optional[Path] = None, keep_count: int = 10) -> int:
+    """
+    Remove old captures, keeping only the most recent ones.
+
+    Args:
+        capture_dir: Directory containing captures (default: capture/captured/)
+        keep_count: Number of recent captures to keep
+
+    Returns:
+        Number of files deleted
+    """
+    if capture_dir is None:
+        capture_dir = Path(__file__).parent / "captured"
+
+    if not capture_dir.exists():
+        return 0
+
+    # Get all webp files sorted by modification time (oldest first)
+    captures = sorted(capture_dir.glob("*.webp"), key=lambda p: p.stat().st_mtime)
+
+    # Calculate how many to delete
+    delete_count = max(0, len(captures) - keep_count)
+    if delete_count == 0:
+        return 0
+
+    # Delete oldest files
+    deleted = 0
+    for filepath in captures[:delete_count]:
+        try:
+            filepath.unlink()
+            deleted += 1
+        except Exception:
+            pass  # Skip files that can't be deleted
+
+    return deleted
+
 def capture_fullscreen_once(
     width: Optional[int] = None,
     height: Optional[int] = None,

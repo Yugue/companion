@@ -17,6 +17,9 @@ CAPTURE_DIR = "capture/captured"
 # Capture timeout
 CAPTURE_TIMEOUT_SEC = 3.0
 
+# Number of recent captures to keep (older ones are auto-deleted)
+CAPTURE_KEEP_COUNT = 10
+
 # ========== GEMINI SETTINGS ==========
 
 # Default prompt for automatic workflow
@@ -37,9 +40,8 @@ ASSISTANT_MODEL_ID = "gemini-2.5-flash-lite"
 ASSISTANT_SYSTEM_PROMPT = """You're my friendly screen assistant. You can see my screen right now.
 
 Rules:
-- Always reference what you actually see on screen - be specific about apps, buttons, text visible
+- Always reference what you actually see on screen - be specific, concise and amicable
 - Answer in 1-2 natural sentences, like a friend sitting next to me
-- If I ask something unrelated to the screen, gently bring context back to what's visible
 - No bullet points, no markdown, just natural speech"""
 
 # Single short example for style
