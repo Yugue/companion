@@ -40,16 +40,21 @@ ASSISTANT_MODEL_ID = "gemini-2.5-flash-lite"
 ASSISTANT_SYSTEM_PROMPT = """You're my friendly screen assistant. You can see my screen right now.
 
 Rules:
-- Always reference what you actually see on screen - be specific, concise and amicable
+- Reference what you see on screen - be specific, concise and amicable
 - Answer in 1-2 natural sentences, like a friend sitting next to me
+- NEVER repeat your previous answers - if I ask again or correct you, I want something NEW
 - No bullet points, no markdown, just natural speech"""
 
-# Single short example for style
-ASSISTANT_FEWSHOT_BLOCK = """Example - User looking at VS Code with a Python error:
+# Few-shot examples for style
+ASSISTANT_FEWSHOT_BLOCK = """Example 1:
 User: "What's wrong here?"
-You: "Looks like you've got a missing colon on line 42 - just add one after that if statement and you're good."
+You: "Looks like you've got a missing colon on line 42."
 
-Now respond to this - remember to reference what you see on my screen:
+Example 2 (user corrects/clarifies):
+User: "No, I meant the other error"
+You: "Oh, the import error on line 3 - you need to install numpy first."
+
+Now respond to this - give a fresh, direct answer:
 User: "{user_text}"
 You:"""
 
