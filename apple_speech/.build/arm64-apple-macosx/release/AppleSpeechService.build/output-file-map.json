@@ -1,0 +1,13 @@
+{
+  "": {
+    "dependencies": "/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.build/AppleSpeechService.d",
+    "object": "/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.build/AppleSpeechService.o",
+    "swift-dependencies": "/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.build/master.swiftdeps"
+  },
+  "/Users/alexchen/Desktop/main/companion/apple_speech/Sources/main.swift": {
+    "object": "/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.build/main.swift.o",
+    "swiftmodule": "/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.build/main~partial.swiftmodule",
+    "swift-dependencies": "/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.build/main.swiftdeps",
+    "diagnostics": "/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.build/main.dia"
+  }
+}

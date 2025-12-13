@@ -1,0 +1,66 @@
+client:
+  name: basic
+  file-system: device-agnostic
+tools: {}
+targets:
+  "AppleSpeechService-arm64-apple-macosx15.0-release.exe": ["<AppleSpeechService-arm64-apple-macosx15.0-release.exe>"]
+  "AppleSpeechService-arm64-apple-macosx15.0-release.module": ["<AppleSpeechService-arm64-apple-macosx15.0-release.module>"]
+  "PackageStructure": ["<PackageStructure>"]
+  "main": ["<AppleSpeechService-arm64-apple-macosx15.0-release.exe>","<AppleSpeechService-arm64-apple-macosx15.0-release.module>"]
+  "test": ["<AppleSpeechService-arm64-apple-macosx15.0-release.exe>","<AppleSpeechService-arm64-apple-macosx15.0-release.module>"]
+default: "main"
+nodes:
+  "/Users/alexchen/Desktop/main/companion/apple_speech/Sources/":
+    is-directory-structure: true
+    content-exclusion-patterns: [".git",".build"]
+commands:
+  "/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.build/sources":
+    tool: write-auxiliary-file
+    inputs: ["<sources-file-list>","/Users/alexchen/Desktop/main/companion/apple_speech/Sources/main.swift"]
+    outputs: ["/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.build/sources"]
+    description: "Write auxiliary file /Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.build/sources"
+
+  "/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.product/Objects.LinkFileList":
+    tool: write-auxiliary-file
+    inputs: ["<link-file-list>","/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.build/main.swift.o"]
+    outputs: ["/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.product/Objects.LinkFileList"]
+    description: "Write auxiliary file /Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.product/Objects.LinkFileList"
+
+  "/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/swift-version--58304C5D6DBC2206.txt":
+    tool: write-auxiliary-file
+    inputs: ["<swift-get-version>","/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"]
+    outputs: ["/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/swift-version--58304C5D6DBC2206.txt"]
+    always-out-of-date: "true"
+    description: "Write auxiliary file /Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/swift-version--58304C5D6DBC2206.txt"
+
+  "<AppleSpeechService-arm64-apple-macosx15.0-release.exe>":
+    tool: phony
+    inputs: ["/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService"]
+    outputs: ["<AppleSpeechService-arm64-apple-macosx15.0-release.exe>"]
+
+  "<AppleSpeechService-arm64-apple-macosx15.0-release.module>":
+    tool: phony
+    inputs: ["/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.build/main.swift.o","/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/Modules/AppleSpeechService.swiftmodule"]
+    outputs: ["<AppleSpeechService-arm64-apple-macosx15.0-release.module>"]
+
+  "C.AppleSpeechService-arm64-apple-macosx15.0-release.exe":
+    tool: shell
+    inputs: ["/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.build/main.swift.o","/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.product/Objects.LinkFileList"]
+    outputs: ["/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService"]
+    description: "Linking ./.build/arm64-apple-macosx/release/AppleSpeechService"
+    args: ["/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc","-L","/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release","-o","/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService","-module-name","AppleSpeechService","-Xlinker","-no_warn_duplicate_libraries","-emit-executable","-Xlinker","-dead_strip","-Xlinker","-alias","-Xlinker","_AppleSpeechService_main","-Xlinker","_main","-Xlinker","-rpath","-Xlinker","@loader_path","@/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.product/Objects.LinkFileList","-Xlinker","-rpath","-Xlinker","/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-6.2/macosx","-target","arm64-apple-macosx13.0","-plugin-path","/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing","-sdk","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.2.sdk","-F","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks","-F","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/PrivateFrameworks","-I","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib","-L","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib","-g"]
+
+  "C.AppleSpeechService-arm64-apple-macosx15.0-release.module":
+    tool: shell
+    inputs: ["/Users/alexchen/Desktop/main/companion/apple_speech/Sources/main.swift","/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/swift-version--58304C5D6DBC2206.txt","/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.build/sources"]
+    outputs: ["/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.build/main.swift.o","/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/Modules/AppleSpeechService.swiftmodule"]
+    description: "Compiling Swift Module 'AppleSpeechService' (1 sources)"
+    args: ["/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc","-module-name","AppleSpeechService","-emit-dependencies","-emit-module","-emit-module-path","/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/Modules/AppleSpeechService.swiftmodule","-output-file-map","/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.build/output-file-map.json","-whole-module-optimization","-num-threads","12","-c","@/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/AppleSpeechService.build/sources","-I","/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/Modules","-target","arm64-apple-macosx13.0","-whole-module-optimization","-num-threads","12","-serialize-diagnostics","-O","-j12","-DSWIFT_PACKAGE","-DSWIFT_MODULE_RESOURCE_BUNDLE_UNAVAILABLE","-module-cache-path","/Users/alexchen/Desktop/main/companion/apple_speech/.build/arm64-apple-macosx/release/ModuleCache","-parseable-output","-Xfrontend","-entry-point-function-name","-Xfrontend","AppleSpeechService_main","-swift-version","5","-plugin-path","/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing","-sdk","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.2.sdk","-F","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks","-F","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/PrivateFrameworks","-I","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib","-L","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib","-g","-Xcc","-isysroot","-Xcc","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.2.sdk","-Xcc","-F","-Xcc","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks","-Xcc","-F","-Xcc","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/PrivateFrameworks","-Xcc","-fPIC","-Xcc","-g","-package-name","apple_speech"]
+
+  "PackageStructure":
+    tool: package-structure-tool
+    inputs: ["/Users/alexchen/Desktop/main/companion/apple_speech/Sources/","/Users/alexchen/Desktop/main/companion/apple_speech/Package.swift","/Users/alexchen/Desktop/main/companion/apple_speech/Package.resolved"]
+    outputs: ["<PackageStructure>"]
+    description: "Planning build"
+    allow-missing-inputs: true
+

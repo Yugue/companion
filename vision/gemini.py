@@ -274,68 +274,229 @@ def analyze_assistant_request(
         "retry": None,
     }
 
-    # Make request with streaming for TTS
-    try:
-        if stream:
-            response = gemini_model.generate_content(
-                contents,
-                stream=True,
-                request_options=request_options
-            )
-
-            chunks = []
-            sentence_buffer = ""
-            sentence_endings = ('.', '!', '?')
-
-            for chunk in response:
-                if chunk.text:
-                    print(chunk.text, end="", flush=True)
-                    chunks.append(chunk.text)
-
-                    # Stream TTS: detect complete sentences
-                    if on_sentence:
-                        sentence_buffer += chunk.text
-
-                        # Check for sentence endings
-                        while any(end in sentence_buffer for end in sentence_endings):
-                            # Find the earliest sentence ending
-                            earliest_pos = len(sentence_buffer)
-                            for end in sentence_endings:
-                                pos = sentence_buffer.find(end)
-                                if pos != -1 and pos < earliest_pos:
-                                    earliest_pos = pos
-
-                            if earliest_pos < len(sentence_buffer):
-                                # Extract complete sentence (include the punctuation)
-                                sentence = sentence_buffer[:earliest_pos + 1].strip()
-                                sentence_buffer = sentence_buffer[earliest_pos + 1:].lstrip()
-
-                                if sentence:
-                                    on_sentence(sentence)
-                            else:
-                                break
-
-            # Handle any remaining text
-            if on_sentence and sentence_buffer.strip():
-                on_sentence(sentence_buffer.strip())
-
-            if chunks:
-                print()
-            return "".join(chunks) if chunks else None
-        else:
-            response = gemini_model.generate_content(
-                contents,
-                request_options=request_options
-            )
-            return response.text if response and response.text else None
-
-    except Exception as e:
+    # Helper function to print detailed error
+    def print_detailed_error(e: Exception):
+        error_type = type(e).__name__
         error_str = str(e)
+
+        details = [f"Type: {error_type}", f"Message: {error_str}"]
+
+        # Check for HTTP status codes
+        if hasattr(e, 'code'):
+            details.append(f"Code: {e.code}")
+        if hasattr(e, 'status_code'):
+            details.append(f"Status: {e.status_code}")
+        if hasattr(e, 'reason'):
+            details.append(f"Reason: {e.reason}")
+
+        # Check for response details
+        if hasattr(e, 'response'):
+            resp = e.response
+            if hasattr(resp, 'status_code'):
+                details.append(f"HTTP Status: {resp.status_code}")
+            if hasattr(resp, 'text'):
+                try:
+                    resp_text = resp.text[:500] if len(resp.text) > 500 else resp.text
+                    details.append(f"Response: {resp_text}")
+                except:
+                    pass
+
+        # Check for grpc details
+        if hasattr(e, 'details') and callable(e.details):
+            details.append(f"Details: {e.details()}")
+
+        # Check for cause/context
+        if hasattr(e, '__cause__') and e.__cause__:
+            details.append(f"Cause: {type(e.__cause__).__name__}: {e.__cause__}")
+        if hasattr(e, '__context__') and e.__context__ and e.__context__ != e.__cause__:
+            details.append(f"Context: {type(e.__context__).__name__}: {e.__context__}")
+
+        # Format and print error
         if "429" in error_str:
-            print("Rate limited", file=sys.stderr)
+            print("Rate limited by Gemini API", file=sys.stderr)
+        elif "streaming response" in error_str.lower():
+            print(f"\n{'='*60}", file=sys.stderr)
+            print("GEMINI STREAMING ERROR", file=sys.stderr)
+            print('='*60, file=sys.stderr)
+            for detail in details:
+                print(f"  {detail}", file=sys.stderr)
+            print('='*60, file=sys.stderr)
+        elif "finish_reason" in error_str.lower() or "valid `Part`" in error_str:
+            print(f"\n{'='*60}", file=sys.stderr)
+            print("GEMINI EMPTY RESPONSE ERROR", file=sys.stderr)
+            print('='*60, file=sys.stderr)
+            for detail in details:
+                print(f"  {detail}", file=sys.stderr)
+            print('='*60, file=sys.stderr)
+            print("Tip: Model returned no content. Possible causes:", file=sys.stderr)
+            print("  - Request blocked by safety filters", file=sys.stderr)
+            print("  - Prompt unclear or empty", file=sys.stderr)
+            print("  - API-side issue", file=sys.stderr)
         else:
-            print(f"Error in analyze_assistant_request: {error_str}", file=sys.stderr)
-        return None
+            print(f"\n{'='*60}", file=sys.stderr)
+            print("GEMINI API ERROR", file=sys.stderr)
+            print('='*60, file=sys.stderr)
+            for detail in details:
+                print(f"  {detail}", file=sys.stderr)
+            print('='*60, file=sys.stderr)
+
+    # Retry logic for transient errors
+    max_retries = 2
+
+    for attempt in range(max_retries + 1):
+        try:
+            if stream:
+                response = gemini_model.generate_content(
+                    contents,
+                    stream=True,
+                    request_options=request_options
+                )
+
+                chunks = []
+                sentence_buffer = ""
+                sentence_endings = ('.', '!', '?')
+
+                for chunk in response:
+                    # Check for valid text in chunk
+                    chunk_text = None
+                    try:
+                        chunk_text = chunk.text
+                    except ValueError as ve:
+                        # Handle "no valid Part" error in streaming
+                        if "valid `Part`" in str(ve) or "finish_reason" in str(ve):
+                            if chunks:
+                                break  # Use what we have
+                            # Debug info
+                            finish_info = ""
+                            if hasattr(chunk, 'candidates') and chunk.candidates:
+                                cand = chunk.candidates[0]
+                                if hasattr(cand, 'finish_reason'):
+                                    finish_info = f" (finish_reason={cand.finish_reason})"
+                                if hasattr(cand, 'safety_ratings'):
+                                    finish_info += f" safety={cand.safety_ratings}"
+                            print(f"Warning: Empty chunk{finish_info}", file=sys.stderr)
+                            continue
+                        raise
+
+                    if chunk_text:
+                        print(chunk_text, end="", flush=True)
+                        chunks.append(chunk_text)
+
+                        # Stream TTS: detect complete sentences
+                        if on_sentence:
+                            sentence_buffer += chunk_text
+
+                            while any(end in sentence_buffer for end in sentence_endings):
+                                earliest_pos = len(sentence_buffer)
+                                for end in sentence_endings:
+                                    pos = sentence_buffer.find(end)
+                                    if pos != -1 and pos < earliest_pos:
+                                        earliest_pos = pos
+
+                                if earliest_pos < len(sentence_buffer):
+                                    sentence = sentence_buffer[:earliest_pos + 1].strip()
+                                    sentence_buffer = sentence_buffer[earliest_pos + 1:].lstrip()
+                                    if sentence:
+                                        on_sentence(sentence)
+                                else:
+                                    break
+
+                # Handle remaining text
+                if on_sentence and sentence_buffer.strip():
+                    on_sentence(sentence_buffer.strip())
+
+                if chunks:
+                    print()
+                    return "".join(chunks)
+
+                # No chunks - retry if possible
+                if attempt < max_retries:
+                    print(f"Warning: No content, retrying ({attempt + 1}/{max_retries})...", file=sys.stderr)
+                    time.sleep(0.5)
+                    continue
+                return None
+
+            else:
+                response = gemini_model.generate_content(
+                    contents,
+                    request_options=request_options
+                )
+
+                if response and hasattr(response, 'text'):
+                    try:
+                        text = response.text
+                        if text:
+                            return text
+                    except ValueError:
+                        # Empty response - get debug info
+                        if hasattr(response, 'candidates') and response.candidates:
+                            cand = response.candidates[0]
+                            fr = getattr(cand, 'finish_reason', 'unknown')
+                            sr = getattr(cand, 'safety_ratings', [])
+                            print(f"Warning: Empty response (finish_reason={fr})", file=sys.stderr)
+                            if sr:
+                                print(f"  Safety: {sr}", file=sys.stderr)
+
+                        if attempt < max_retries:
+                            print(f"Retrying ({attempt + 1}/{max_retries})...", file=sys.stderr)
+                            time.sleep(0.5)
+                            continue
+                return None
+
+        except Exception as e:
+            error_str = str(e)
+
+            # Check for retryable errors
+            is_retryable = (
+                "streaming response" in error_str.lower() or
+                "400" in error_str or
+                "503" in error_str or
+                "timeout" in error_str.lower()
+            )
+
+            if is_retryable and attempt < max_retries:
+                print(f"Warning: {type(e).__name__}, retrying ({attempt + 1}/{max_retries})...", file=sys.stderr)
+                time.sleep(0.5 * (attempt + 1))
+                continue
+
+            # If streaming failed, try non-streaming for better error details
+            if stream and "streaming" in error_str.lower():
+                print("Falling back to non-streaming mode for error details...", file=sys.stderr)
+                try:
+                    response = gemini_model.generate_content(
+                        contents,
+                        stream=False,
+                        request_options={"timeout": 30}
+                    )
+                    # If this works, return the result
+                    if response and hasattr(response, 'text'):
+                        try:
+                            text = response.text
+                            if text:
+                                print(text)
+                                return text
+                        except ValueError:
+                            pass
+                    # Check for blocking/safety info
+                    if hasattr(response, 'prompt_feedback'):
+                        pf = response.prompt_feedback
+                        print(f"Prompt feedback: {pf}", file=sys.stderr)
+                    if hasattr(response, 'candidates') and response.candidates:
+                        cand = response.candidates[0]
+                        fr = getattr(cand, 'finish_reason', None)
+                        sr = getattr(cand, 'safety_ratings', None)
+                        print(f"Finish reason: {fr}", file=sys.stderr)
+                        if sr:
+                            print(f"Safety ratings: {sr}", file=sys.stderr)
+                except Exception as fallback_err:
+                    print(f"Non-streaming also failed: {type(fallback_err).__name__}: {fallback_err}", file=sys.stderr)
+
+            # Print detailed error
+            print_detailed_error(e)
+            return None
+
+    # Should not reach here, but just in case
+    return None
 
 
 def analyze_webp_bytes(

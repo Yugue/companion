@@ -26,7 +26,7 @@ from vision.gemini import (
     summarize_conversation,
     prewarm
 )
-from voice_recognition import StreamingRecognizer, PYAUDIO_AVAILABLE
+from voice_recognition import StreamingRecognizer, PYAUDIO_AVAILABLE, APPLE_SPEECH_AVAILABLE, get_speech_engine_info
 from voice_over import VoiceOverEngine
 from memory import ConversationMemory
 import config
@@ -164,14 +164,42 @@ class WorkflowServer:
         return bool(api_key and api_key != "your_gemini_api_key_here")
 
     def check_microphone_permission(self) -> bool:
-        """Check microphone permission and setup voice recognition"""
-        if not PYAUDIO_AVAILABLE:
+        """Check microphone permission and setup voice recognition.
+
+        Uses the configured speech engine preference:
+        - "auto": Prefer Apple Speech, fall back to Whisper
+        - "apple_speech": Force Apple Speech
+        - "whisper": Force Whisper
+        """
+        # Determine engine preference
+        engine_pref = getattr(config, 'SPEECH_ENGINE', 'auto')
+
+        # Check availability based on preference
+        if engine_pref == "apple_speech" and not APPLE_SPEECH_AVAILABLE:
+            return False
+        if engine_pref == "whisper" and not PYAUDIO_AVAILABLE:
+            return False
+        if engine_pref == "auto" and not APPLE_SPEECH_AVAILABLE and not PYAUDIO_AVAILABLE:
             return False
 
         try:
-            self.voice_recognizer = StreamingRecognizer(model_size=config.WHISPER_MODEL_SIZE)
+            # Get Apple Speech settings
+            locale = getattr(config, 'APPLE_SPEECH_LOCALE', 'en-US')
+            vocabulary = getattr(config, 'APPLE_SPEECH_VOCABULARY', [])
+            on_device_only = getattr(config, 'APPLE_SPEECH_ON_DEVICE_ONLY', True)
+
+            # Determine which engine to use
+            engine = None if engine_pref == "auto" else engine_pref
+
+            self.voice_recognizer = StreamingRecognizer(
+                model_size=config.WHISPER_MODEL_SIZE,
+                engine=engine,
+                locale=locale,
+                vocabulary=vocabulary,
+                on_device_only=on_device_only
+            )
             return True
-        except (FileNotFoundError, Exception):
+        except (FileNotFoundError, RuntimeError, Exception):
             return False
 
     def check_audio_output_available(self) -> bool:

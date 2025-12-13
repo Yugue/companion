@@ -104,6 +104,29 @@ USE_CAPTURE_CACHE = True
 
 # ========== VOICE RECOGNITION SETTINGS ==========
 
+# Speech engine preference: "auto", "apple_speech", or "whisper"
+# - "auto": Prefer Apple Speech, fall back to Whisper
+# - "apple_speech": Force Apple Speech (on-device, low latency)
+# - "whisper": Force Whisper.cpp (Metal accelerated)
+SPEECH_ENGINE = "auto"
+
+# ========== APPLE SPEECH SETTINGS ==========
+# Apple SFSpeechRecognizer - on-device, low latency, built-in noise reduction
+
+# Locale for Apple Speech (e.g., "en-US", "en-GB", "es-ES", "fr-FR")
+APPLE_SPEECH_LOCALE = "en-US"
+
+# Force on-device recognition (True) or allow cloud fallback (False)
+# On-device: faster, private, works offline but may be less accurate
+# Cloud: potentially better accuracy but requires internet
+APPLE_SPEECH_ON_DEVICE_ONLY = True
+
+# Custom vocabulary for better recognition of domain-specific terms
+# Example: ["Bitcoin", "Ethereum", "API", "REST", "GraphQL"]
+APPLE_SPEECH_VOCABULARY = []
+
+# ========== WHISPER SETTINGS (FALLBACK) ==========
+
 # Whisper model size: "tiny" (39MB, fastest) or "base" (148MB, better accuracy)
 WHISPER_MODEL_SIZE = "base"    # Base yields noticeably better accuracy
 WHISPER_BEAM_SIZE = 5          # Wider beam search for higher quality
