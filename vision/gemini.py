@@ -253,20 +253,18 @@ def analyze_assistant_request(
         "top_k": 32,
     })
 
-    # Create model with custom config (system instruction embedded in text prompt)
-    gemini_model = genai.GenerativeModel(
-        model_name=model,
-        generation_config=assistant_config,
-    )
-
-    # Build contents with few-shot examples and memory context
-    contents = build_assistant_contents(image_bytes, user_text, memory_context)
-
     # Check size limit
     if len(image_bytes) >= 20 * 1024 * 1024:
         size_mb = len(image_bytes) / (1024 * 1024)
         print(f"Error: Image too large ({size_mb:.1f} MB). Max: 20 MB", file=sys.stderr)
         return None
+
+    # Build the request only after the screenshot has passed validation.
+    gemini_model = genai.GenerativeModel(
+        model_name=model,
+        generation_config=assistant_config,
+    )
+    contents = build_assistant_contents(image_bytes, user_text, memory_context)
 
     # Request options
     request_options = {
@@ -344,6 +342,7 @@ def analyze_assistant_request(
     max_retries = 2
 
     for attempt in range(max_retries + 1):
+        chunks = []
         try:
             if stream:
                 response = gemini_model.generate_content(
@@ -352,7 +351,6 @@ def analyze_assistant_request(
                     request_options=request_options
                 )
 
-                chunks = []
                 sentence_buffer = ""
                 sentence_endings = ('.', '!', '?')
 
@@ -422,7 +420,7 @@ def analyze_assistant_request(
                     request_options=request_options
                 )
 
-                if response and hasattr(response, 'text'):
+                if response:
                     try:
                         text = response.text
                         if text:
@@ -445,6 +443,13 @@ def analyze_assistant_request(
 
         except Exception as e:
             error_str = str(e)
+
+            if chunks:
+                # The user has already seen or heard part of this response.
+                # Retrying would replay the beginning of the answer.
+                print()
+                print(f"Warning: Gemini stream ended early ({type(e).__name__})", file=sys.stderr)
+                return "".join(chunks)
 
             # Check for retryable errors
             is_retryable = (
@@ -469,11 +474,13 @@ def analyze_assistant_request(
                         request_options={"timeout": 30}
                     )
                     # If this works, return the result
-                    if response and hasattr(response, 'text'):
+                    if response:
                         try:
                             text = response.text
                             if text:
                                 print(text)
+                                if on_sentence:
+                                    on_sentence(text)
                                 return text
                         except ValueError:
                             pass

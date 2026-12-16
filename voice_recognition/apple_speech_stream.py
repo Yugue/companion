@@ -12,10 +12,8 @@ This is a drop-in replacement for the Whisper-based recognizer.
 
 import subprocess
 import threading
-import queue
 import json
 import time
-import os
 import sys
 from pathlib import Path
 from typing import Optional, Callable, List
@@ -29,79 +27,28 @@ def is_apple_speech_available() -> bool:
     if not APPLE_SPEECH_BINARY.exists():
         return False
 
-    proc = None
     try:
-        # Quick status check
-        proc = subprocess.Popen(
+        result = subprocess.run(
             [str(APPLE_SPEECH_BINARY)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True
+            input='{"command":"status"}\n',
+            capture_output=True,
+            text=True,
+            timeout=12,
         )
-
-        # Wait for ready
-        ready = False
-        for _ in range(50):  # 5 second timeout
-            line = proc.stdout.readline()
-            if not line:
-                break
-            try:
-                msg = json.loads(line.strip())
-                if msg.get("type") == "ready":
-                    ready = True
-                    break
-                elif msg.get("type") == "error":
-                    return False
-            except json.JSONDecodeError:
-                continue
-            time.sleep(0.1)
-
-        if ready:
-            # Send status command
-            proc.stdin.write('{"command":"status"}\n')
-            proc.stdin.flush()
-
-            # Read status
-            for _ in range(10):
-                line = proc.stdout.readline()
-                if not line:
-                    break
-                try:
-                    msg = json.loads(line.strip())
-                    if msg.get("type") == "status":
-                        proc.stdin.write('{"command":"quit"}\n')
-                        proc.stdin.flush()
-                        try:
-                            proc.wait(timeout=2)
-                        except subprocess.TimeoutExpired:
-                            proc.kill()
-                        return msg.get("available", False)
-                except json.JSONDecodeError:
-                    continue
-                time.sleep(0.1)
-
+    except (OSError, subprocess.TimeoutExpired):
         return False
 
-    except Exception:
+    if result.returncode != 0:
         return False
-    finally:
-        if proc:
-            try:
-                # Close pipes to avoid ResourceWarning
-                if proc.stdin:
-                    proc.stdin.close()
-                if proc.stdout:
-                    proc.stdout.close()
-                if proc.stderr:
-                    proc.stderr.close()
-                proc.terminate()
-                proc.wait(timeout=1)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+
+    for line in result.stdout.splitlines():
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(message, dict) and message.get("type") == "status":
+            return bool(message.get("available"))
+    return False
 
 
 class AppleSpeechStream:
@@ -124,7 +71,6 @@ class AppleSpeechStream:
         self.is_running = False
         self.full_transcript: List[str] = []
         self._reader_thread: Optional[threading.Thread] = None
-        self._output_queue: queue.Queue = queue.Queue()
         self._last_partial = ""
 
     def start_streaming(self, callback: Callable[[str, bool], None]):
@@ -142,7 +88,6 @@ class AppleSpeechStream:
         if not APPLE_SPEECH_BINARY.exists():
             raise FileNotFoundError(f"Apple Speech binary not found at {APPLE_SPEECH_BINARY}")
 
-        self.is_running = True
         self.full_transcript = []
         self._last_partial = ""
 
@@ -153,71 +98,67 @@ class AppleSpeechStream:
         if not self.on_device_only:
             cmd.append("--allow-cloud")
 
-        # Start subprocess
-        self.process = subprocess.Popen(
+        process = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
             text=True,
-            bufsize=1
+            bufsize=1,
         )
-
-        # Start reader thread
+        self.process = process
+        self.is_running = True
+        startup = threading.Event()
+        errors = []
         self._reader_thread = threading.Thread(
             target=self._read_output,
-            args=(callback,),
-            daemon=True
+            args=(process, callback, startup, errors),
+            daemon=True,
         )
-        self._reader_thread.start()
 
-        # Wait for ready
-        ready_event = threading.Event()
-        start_time = time.time()
-
-        def wait_for_ready():
-            while time.time() - start_time < 10:  # 10 second timeout
-                try:
-                    msg = self._output_queue.get(timeout=0.1)
-                    if msg.get("type") == "ready":
-                        ready_event.set()
-                        return
-                    elif msg.get("type") == "error":
-                        print(f"Apple Speech error: {msg.get('message')}")
-                        return
-                except queue.Empty:
-                    continue
-
-        wait_thread = threading.Thread(target=wait_for_ready, daemon=True)
-        wait_thread.start()
-        wait_thread.join(timeout=10)
-
-        if not ready_event.is_set():
-            self.stop_streaming()
-            raise RuntimeError("Apple Speech service failed to start")
-
-        # Send start command
-        self._send_command("start")
-        callback("🎤 Ready! Speak now...", False)
-
-    def _read_output(self, callback: Callable[[str, bool], None]):
-        """Background thread to read subprocess output."""
         try:
-            while self.is_running and self.process:
-                line = self.process.stdout.readline()
-                if not line:
-                    break
+            self._reader_thread.start()
+            if not startup.wait(timeout=12):
+                raise RuntimeError("Apple Speech service startup timed out")
+            if errors:
+                raise RuntimeError(f"Apple Speech service failed to start: {errors[0]}")
+            self._send_command(process, "start")
+            callback("🎤 Ready! Speak now...", False)
+        except BaseException:
+            self.stop_streaming()
+            raise
 
+    def _read_output(self, process, callback, startup, errors):
+        """Read only this process's events and report startup success or failure."""
+        try:
+            for line in process.stdout:
+                if not self.is_running or self.process is not process:
+                    break
                 try:
-                    msg = json.loads(line.strip())
-                    self._output_queue.put(msg)
-                    self._handle_message(msg, callback)
+                    message = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                if not isinstance(message, dict):
+                    continue
 
-        except Exception as e:
-            if self.is_running:
-                print(f"Apple Speech reader error: {e}")
+                if not startup.is_set():
+                    message_type = message.get("type")
+                    if message_type == "ready":
+                        startup.set()
+                    elif message_type == "error":
+                        errors.append(message.get("message") or "Unknown error")
+                        return
+                else:
+                    self._handle_message(message, callback)
+        except Exception as exc:
+            if not startup.is_set():
+                errors.append(str(exc))
+            elif self.is_running and self.process is process:
+                print(f"Apple Speech reader error: {exc}")
+        finally:
+            if not startup.is_set():
+                if not errors:
+                    errors.append("service exited before it was ready")
+                startup.set()
 
     def _handle_message(self, msg: dict, callback: Callable[[str, bool], None]):
         """Process a message from the Swift service."""
@@ -245,39 +186,42 @@ class AppleSpeechStream:
             if "timeout" not in error_msg.lower():
                 print(f"Apple Speech: {error_msg}")
 
-    def _send_command(self, command: str, **kwargs):
+    @staticmethod
+    def _send_command(process, command: str):
         """Send a command to the Swift subprocess."""
-        if not self.process or not self.process.stdin:
-            return
-
-        msg = {"command": command, **kwargs}
-        try:
-            self.process.stdin.write(json.dumps(msg) + "\n")
-            self.process.stdin.flush()
-        except (BrokenPipeError, OSError):
-            pass
+        process.stdin.write(json.dumps({"command": command}) + "\n")
+        process.stdin.flush()
 
     def stop_streaming(self):
-        """Stop streaming recognition."""
-        if not self.is_running:
+        """Stop the recognizer and release its subprocess resources."""
+        process = self.process
+        if process is None:
             return
 
+        reader = self._reader_thread
         self.is_running = False
+        self.process = None
+        self._reader_thread = None
 
-        if self.process:
+        try:
             try:
-                self._send_command("quit")
-                self.process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                self.process.terminate()
-                try:
-                    self.process.wait(timeout=1)
-                except subprocess.TimeoutExpired:
-                    self.process.kill()
-            except Exception:
+                self._send_command(process, "quit")
+            except OSError:
                 pass
-            finally:
-                self.process = None
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.terminate()
+                try:
+                    process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+        finally:
+            process.stdin.close()
+            if reader and reader.ident is not None and reader is not threading.current_thread():
+                reader.join(timeout=1)
+            process.stdout.close()
 
         print("✅ Apple Speech stopped")
 
